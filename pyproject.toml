@@ -16,6 +16,11 @@ dependencies = [
     "PySide6-Essentials>=6.7",
 ]
 
+[project.optional-dependencies]
+build = [
+    "pyinstaller>=6.10",
+]
+
 [project.gui-scripts]
 hpoi-dl = "hpoi_dl.__main__:main"
 

@@ -69,6 +69,14 @@ pip install -e .
 hpoi-dl
 ```
 
+### 打包为独立 `.exe`（Windows）
+
+项目内置 PyInstaller 配置文件 `hpoi-dl.spec` 与一键打包脚本 `build.ps1`，运行后会自动安装打包依赖并生成单文件可执行程序 `dist\hpoi-dl.exe`：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
 ---
 
 ## 使用说明
@@ -96,6 +104,8 @@ hpoi-dl
 ```text
 hpoi-dl/
 ├── pyproject.toml           # 项目元数据、依赖与 hpoi-dl GUI 入口配置
+├── hpoi-dl.spec             # PyInstaller 打包配置（生成单文件 Windows EXE）
+├── build.ps1                # Windows 一键编译打包脚本
 ├── README.md                # 项目文档
 ├── PROMPT.md                # 项目完整复用提示词
 └── src/hpoi_dl/

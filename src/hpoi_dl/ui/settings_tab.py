@@ -1,4 +1,4 @@
-"""Settings tab: Vision LLM API configuration (with DPAPI encryption) and default 1:1 JPG export options."""
+"""Settings tab: DeepSeek + Local OCR / Multimodal Vision API config (DPAPI encrypted) and export defaults."""
 
 from __future__ import annotations
 
@@ -26,6 +26,11 @@ from hpoi_dl.secrets import protect_secret, unprotect_secret
 from hpoi_dl.ui import default_output_dir, make_card, select_combo_data
 from hpoi_dl.vision import VISION_PROVIDER_PRESETS, VisionConfig, VisionError, test_vision_connection
 
+_MODE_ITEMS: list[tuple[str, str]] = [
+    ("本地离线 OCR + 文本大模型（仅需 DeepSeek 等纯文本 Key，极速轻量）", "ocr_llm"),
+    ("多模态视觉接口直连（支持直接看无盒裸手办图片）", "vision"),
+]
+
 
 class _VisionTestWorker(QThread):
     result_ready = Signal(bool, str)
@@ -46,7 +51,7 @@ class _VisionTestWorker(QThread):
 
 
 class SettingsTab(QWidget):
-    """Configures Vision recognition model and default workbench image export parameters."""
+    """Configures real-photo recognition engine (DeepSeek+OCR or Vision API) and default 1:1 JPG parameters."""
 
     settings_changed = Signal()
 
@@ -64,10 +69,11 @@ class SettingsTab(QWidget):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(12)
 
-        # Card 1: Vision API configuration
-        vcard, vouter, _ = make_card("实拍商品图多模态识别设置（万代拼装 / 暗源手办）")
+        # Card 1: Recognition API configuration
+        vcard, vouter, _ = make_card("实拍商品图识别设置（支持 DeepSeek + 本地离线 OCR 或云端视觉 API）")
         hint = QLabel(
-            "兼容所有 OpenAI 格式的多模态视觉接口（推荐阿里百炼通义千问 Qwen-VL / 火山豆包 / 智谱 GLM-4V / OpenAI / 本地 Ollama）。"
+            "只有 DeepSeek API Key 时，直接选默认预设「DeepSeek + 本地离线 OCR」即可：客户端先在本地纯 CPU 秒级提取包装盒文字，"
+            "再由 DeepSeek 精准推理万代/暗源型号与 Hpoi 搜索词。如需直接看无盒裸手办，也可切换「智谱 GLM-4V-Flash（免费）」等云端视觉预设。"
             "API Key 在 Windows 上通过系统 DPAPI 加密存储在本地。"
         )
         hint.setObjectName("hint")
@@ -86,29 +92,35 @@ class SettingsTab(QWidget):
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         grid.addWidget(self._provider_combo, 0, 1)
 
-        grid.addWidget(QLabel("Base URL"), 1, 0)
+        grid.addWidget(QLabel("识别模式"), 1, 0)
+        self._mode_combo = QComboBox()
+        for label, val in _MODE_ITEMS:
+            self._mode_combo.addItem(label, val)
+        grid.addWidget(self._mode_combo, 1, 1)
+
+        grid.addWidget(QLabel("Base URL"), 2, 0)
         self._base_url_edit = QLineEdit()
-        self._base_url_edit.setPlaceholderText("例如：https://dashscope.aliyuncs.com/compatible-mode/v1")
-        grid.addWidget(self._base_url_edit, 1, 1)
+        self._base_url_edit.setPlaceholderText("例如：https://api.deepseek.com/v1")
+        grid.addWidget(self._base_url_edit, 2, 1)
 
-        grid.addWidget(QLabel("模型名称"), 2, 0)
+        grid.addWidget(QLabel("模型名称"), 3, 0)
         self._model_edit = QLineEdit()
-        self._model_edit.setPlaceholderText("例如：qwen-vl-max-latest / gpt-4o / qwen2.5vl:7b")
-        grid.addWidget(self._model_edit, 2, 1)
+        self._model_edit.setPlaceholderText("例如：deepseek-chat / glm-4v-flash / qwen-vl-max-latest")
+        grid.addWidget(self._model_edit, 3, 1)
 
-        grid.addWidget(QLabel("API Key"), 3, 0)
+        grid.addWidget(QLabel("API Key"), 4, 0)
         key_row = QHBoxLayout()
         key_row.setContentsMargins(0, 0, 0, 0)
         key_row.setSpacing(8)
         self._api_key_edit = QLineEdit()
         self._api_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self._api_key_edit.setPlaceholderText("输入您的 API Key（本地 Ollama 可留空）")
+        self._api_key_edit.setPlaceholderText("粘贴你的 DeepSeek API Key 或其他服务商 Key")
         key_row.addWidget(self._api_key_edit, stretch=1)
 
         self._show_key_check = QCheckBox("显示")
         self._show_key_check.toggled.connect(self._on_toggle_key_visibility)
         key_row.addWidget(self._show_key_check)
-        grid.addLayout(key_row, 3, 1)
+        grid.addLayout(key_row, 4, 1)
 
         vouter.addLayout(grid)
 
@@ -193,6 +205,7 @@ class SettingsTab(QWidget):
             self._base_url_edit.setText(preset["base_url"])
         if preset["model"]:
             self._model_edit.setText(preset["model"])
+        select_combo_data(self._mode_combo, preset.get("mode", "vision"))
 
     def _on_toggle_key_visibility(self, checked: bool) -> None:
         self._api_key_edit.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
@@ -206,13 +219,30 @@ class SettingsTab(QWidget):
     def load_settings(self) -> None:
         self._loading = True
         try:
-            provider = str(self._settings.value("vision/provider", "qwen"))
-            select_combo_data(self._provider_combo, provider)
-            default_preset = VISION_PROVIDER_PRESETS.get(provider, VISION_PROVIDER_PRESETS["qwen"])
-            self._base_url_edit.setText(str(self._settings.value("vision/base_url", default_preset["base_url"])))
-            self._model_edit.setText(str(self._settings.value("vision/model", default_preset["model"])))
             stored_key = str(self._settings.value("vision/api_key_enc", ""))
-            self._api_key_edit.setText(unprotect_secret(stored_key))
+            decoded_key = unprotect_secret(stored_key)
+            saved_provider = str(self._settings.value("vision/provider", ""))
+
+            # If user hasn't configured any API key yet, default smoothly to DeepSeek + Offline OCR.
+            if not saved_provider or (saved_provider == "qwen" and not decoded_key):
+                provider = "deepseek_ocr"
+            else:
+                provider = saved_provider
+
+            default_preset = VISION_PROVIDER_PRESETS.get(provider, VISION_PROVIDER_PRESETS["deepseek_ocr"])
+            select_combo_data(self._provider_combo, provider)
+
+            if provider == "deepseek_ocr" and not decoded_key:
+                self._base_url_edit.setText(default_preset["base_url"])
+                self._model_edit.setText(default_preset["model"])
+                select_combo_data(self._mode_combo, default_preset["mode"])
+            else:
+                self._base_url_edit.setText(str(self._settings.value("vision/base_url", default_preset["base_url"])))
+                self._model_edit.setText(str(self._settings.value("vision/model", default_preset["model"])))
+                mode = str(self._settings.value("vision/mode", default_preset.get("mode", "vision")))
+                select_combo_data(self._mode_combo, mode)
+
+            self._api_key_edit.setText(decoded_key)
 
             self._count_spin.setValue(int(self._settings.value("workbench/detail_count", 4)))
             self._side_spin.setValue(int(self._settings.value("workbench/short_side", 1080)))
@@ -224,6 +254,7 @@ class SettingsTab(QWidget):
 
     def save_settings(self) -> None:
         self._settings.setValue("vision/provider", str(self._provider_combo.currentData()))
+        self._settings.setValue("vision/mode", str(self._mode_combo.currentData()))
         self._settings.setValue("vision/base_url", self._base_url_edit.text().strip())
         self._settings.setValue("vision/model", self._model_edit.text().strip())
         self._settings.setValue("vision/api_key_enc", protect_secret(self._api_key_edit.text().strip()))
@@ -268,6 +299,7 @@ class SettingsTab(QWidget):
             base_url=self._base_url_edit.text().strip(),
             api_key=self._api_key_edit.text().strip(),
             model=self._model_edit.text().strip(),
+            mode=str(self._mode_combo.currentData() or "ocr_llm"),
         )
 
     def workbench_export_options(self) -> ExportOptions:

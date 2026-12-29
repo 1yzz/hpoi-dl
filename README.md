@@ -8,7 +8,7 @@
 
 1. **实拍商品图多模态识别（万代 / 暗源专精）**
    - 支持拖拽或选择 1–4 张实拍图（包装盒正面/侧面/条码或拆盒实物），自动提取品牌、品类、系列、等级/比例（`HG / RG / MG / PG / 1/18` 等）、型号/货号（`RX-78-2` / `JTxxxx`）、中文全称与 Hpoi 搜索词。
-   - 兼容所有 OpenAI 格式视觉接口：内置**阿里百炼通义千问 Qwen-VL**、**火山豆包**、**智谱 GLM-4V**、**OpenAI GPT-4o**、**OpenRouter**、**本地离线 Ollama (`qwen2.5vl`)** 预设；API Key 在 Windows 上使用系统 **DPAPI** 加密保存。
+   - **双引擎识图（仅需 DeepSeek API Key 即可开箱即用）**：默认内置 **DeepSeek + 本地离线 RapidOCR**（仅约 30MB、纯 CPU 秒出盒面文字，由 DeepSeek 精准推理万代/暗源型号与 Hpoi 搜索词）；同时也内置 **智谱 GLM-4V-Flash（官方免费视觉 API）**、硅基流动、阿里百炼 Qwen-VL、火山豆包、OpenAI GPT-4o 等云端多模态预设；API Key 在 Windows 上通过系统 **DPAPI** 加密保存。
 2. **Hpoi 官图检索与 4 张 1:1 JPG 详情图导出**
    - 自动检索 Hpoi 词条并按品牌/型号/比例智能排序，选中词条后同步拉取结构化属性（比例、尺寸、材质、厂商、发售日）与高清官图缩略图。
    - 默认自动勾选前 **4 张**官图（可自由调整勾选），复用异步下载 + OpenCV 多进程池（`ProcessPoolExecutor`）一键导出 **1:1 比例 JPG（1080px、纯白背景、自动体积控制）**。

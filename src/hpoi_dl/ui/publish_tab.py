@@ -680,13 +680,15 @@ class PublishWorkbenchTab(QWidget):
             QMessageBox.information(self, "请先选择实拍图", "请先选择或拖入至少 1 张商品实拍图片。")
             return
         self._recognize_btn.setEnabled(False)
+        cfg = self._settings_tab.vision_config()
+        mode_desc = "本地离线 OCR + DeepSeek 推理" if cfg.mode == "ocr_llm" else "云端多模态视觉识别"
         self._progress_bar.setRange(0, 0)
-        self._progress_bar.setFormat("正在调用多模态模型识别商品实拍图...")
-        self._log(f"开始识别 {len(self._real_photos)} 张实拍图片...")
+        self._progress_bar.setFormat(f"正在执行{mode_desc}...")
+        self._log(f"开始识别 {len(self._real_photos)} 张实拍图片（模式：{mode_desc}）...")
 
         worker = _RecognizeWorker(
             list(self._real_photos),
-            self._settings_tab.vision_config(),
+            cfg,
             self._extra_hint_edit.text().strip(),
         )
         worker.finished_result.connect(self._on_recognition_done)
@@ -706,6 +708,9 @@ class PublishWorkbenchTab(QWidget):
         self._search_kw_edit.setText(", ".join(keywords[:3]))
 
         conf_pct = int(round(result.confidence * 100))
+        if result.ocr_text:
+            preview = " | ".join(line.strip() for line in result.ocr_text.splitlines() if line.strip())[:160]
+            self._log(f"本地 OCR 提取文字：{preview}")
         self._log(
             f"识别完成（置信度 {conf_pct}%）：{result.brand} · {result.grade_or_scale} · {result.cn_name}"
             + (f"（{result.notes}）" if result.notes else "")

@@ -147,6 +147,36 @@ def test_gui_main_window_instantiates_all_five_tabs_offscreen(tmp_path: Path, mo
         assert win._publish_tab._gallery_list.count() == 11
         assert len(win._publish_tab._selected_gallery_urls()) == 4
         assert win._publish_tab._gallery_list.item(0).text().startswith("✓")
+
+        # 上一轮缩略图线程结束后对象已销毁。切换词条时必须仍能刷新图库，不能停在旧图。
+        import shiboken6
+        from PySide6.QtCore import QThread, Qt
+
+        from hpoi_dl.parser import SearchCandidate
+
+        tab = win._publish_tab
+        tab._start_missing_thumbs = lambda *args, **kwargs: None
+        tab._candidates = [
+            SearchCandidate(116627, page_new.title, "", (), "", 1.0),
+            SearchCandidate(116625, page_old.title, "", (), "", 1.0),
+        ]
+        tab._page_cache[116627] = page_new
+        tab._page_cache[116625] = page_old
+        tab._rebuild_candidate_list(select_row=0)
+        tab._on_candidate_selected(0)
+        assert tab._gallery_list.count() == 11
+        assert tab._gallery_list.item(0).data(Qt.ItemDataRole.UserRole) == page_new.images[0]
+
+        stale = QThread()
+        shiboken6.delete(stale)
+        tab._gallery_worker = stale
+        tab._candidate_list.setCurrentRow(1)
+        app.processEvents()
+        assert tab._current_page is not None
+        assert tab._current_page.hobby_id == 116625
+        assert tab._gallery_list.count() == 10
+        assert tab._gallery_list.item(0).data(Qt.ItemDataRole.UserRole) == page_old.images[0]
+        assert tab._gallery_hint.text().startswith("#116625")
     finally:
         win.close()
         app.processEvents()

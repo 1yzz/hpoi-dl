@@ -755,6 +755,8 @@ class PublishWorkbenchTab(QWidget):
             if self._active_cancelable is worker:
                 self._active_cancelable = None
                 self._stop_btn.setEnabled(False)
+            if self._gallery_worker is worker:
+                self._gallery_worker = None
             worker.deleteLater()
 
         worker.finished.connect(_cleanup)
@@ -1024,8 +1026,7 @@ class PublishWorkbenchTab(QWidget):
         self._gallery_req_id += 1
         req_id = self._gallery_req_id
 
-        if self._gallery_worker is not None and self._gallery_worker.isRunning():
-            self._gallery_worker.request_cancel()
+        self._cancel_gallery_worker()
 
         self._gallery_list.blockSignals(True)
         self._gallery_list.clear()
@@ -1047,6 +1048,19 @@ class PublishWorkbenchTab(QWidget):
         self._gallery_worker = worker
         self._track_worker(worker)
         worker.start()
+
+    def _cancel_gallery_worker(self) -> None:
+        worker = self._gallery_worker
+        if worker is None:
+            return
+        try:
+            running = worker.isRunning()
+        except RuntimeError:
+            # finished 之后 deleteLater 会销毁 C++ 对象，Python 包装还留在这里。
+            self._gallery_worker = None
+            return
+        if running and hasattr(worker, "request_cancel"):
+            worker.request_cancel()
 
     def _start_missing_thumbs(self, page: HobbyPage, req_id: int) -> None:
         missing = [(idx, url) for idx, url in enumerate(page.images[:16]) if url not in self._thumb_cache]

@@ -1,9 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller spec for building standalone Windows executable dist/hpoi-dl.exe."""
 
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
-datas = collect_data_files("certifi")
+datas = collect_data_files("certifi") + collect_data_files("playwright")
 
 hiddenimports = [
     "hpoi_dl.gui",
@@ -11,9 +11,19 @@ hiddenimports = [
     "hpoi_dl.process",
     "hpoi_dl.download",
     "hpoi_dl.parser",
+    "hpoi_dl.secrets",
+    "hpoi_dl.vision",
+    "hpoi_dl.templates",
+    "hpoi_dl.pdd_browser",
+    "hpoi_dl.ui",
+    "hpoi_dl.ui.publish_tab",
+    "hpoi_dl.ui.template_tab",
+    "hpoi_dl.ui.pdd_tab",
+    "hpoi_dl.ui.batch_tab",
+    "hpoi_dl.ui.settings_tab",
     "lxml.etree",
     "lxml._elementpath",
-]
+] + collect_submodules("playwright")
 
 excludes = [
     "tkinter",

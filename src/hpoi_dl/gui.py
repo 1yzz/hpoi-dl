@@ -72,6 +72,17 @@ QLineEdit, QPlainTextEdit, QListWidget, QTableWidget {
     selection-background-color: #2563eb;
     selection-color: #ffffff;
 }
+QListWidget::indicator {
+    width: 15px;
+    height: 15px;
+    border-radius: 3px;
+    border: 1px solid #94a3b8;
+    background-color: #ffffff;
+}
+QListWidget::indicator:checked {
+    background-color: #2563eb;
+    border-color: #1d4ed8;
+}
 QLineEdit:focus, QPlainTextEdit:focus {
     border-color: #2563eb;
 }

@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent, QIcon, QPixmap, QTextCursor
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -151,12 +151,13 @@ class _HpoiSearchWorker(QThread):
 
 
 class _GalleryFetchWorker(QThread):
-    page_ready = Signal(object)
-    thumb_ready = Signal(int, bytes)
-    failed = Signal(str)
+    page_ready = Signal(int, object)
+    thumb_ready = Signal(int, int, str, bytes)
+    failed = Signal(int, str)
 
-    def __init__(self, hobby_id: int, max_thumbs: int = 16) -> None:
+    def __init__(self, req_id: int, hobby_id: int, max_thumbs: int = 16) -> None:
         super().__init__()
+        self._req_id = req_id
         self._hobby_id = hobby_id
         self._max_thumbs = max_thumbs
         self._cancel = threading.Event()
@@ -167,8 +168,12 @@ class _GalleryFetchWorker(QThread):
     def run(self) -> None:
         async def _task():
             async with make_client(6) as client:
+                if self._cancel.is_set():
+                    return
                 page = await fetch_hobby(client, self._hobby_id)
-                self.page_ready.emit(page)
+                if self._cancel.is_set():
+                    return
+                self.page_ready.emit(self._req_id, page)
                 sem = asyncio.Semaphore(6)
 
                 async def _load_one(idx: int, url: str) -> None:
@@ -179,11 +184,13 @@ class _GalleryFetchWorker(QThread):
                             return
                         try:
                             raw = await fetch_image(client, url)
+                            if self._cancel.is_set():
+                                return
                             thumb = make_thumbnail_bytes(raw, max_side=200)
                         except Exception:  # noqa: BLE001
                             return
                         if not self._cancel.is_set():
-                            self.thumb_ready.emit(idx, thumb)
+                            self.thumb_ready.emit(self._req_id, idx, url, thumb)
 
                 tasks = [
                     asyncio.create_task(_load_one(i, u))
@@ -194,7 +201,8 @@ class _GalleryFetchWorker(QThread):
         try:
             asyncio.run(_task())
         except Exception as exc:  # noqa: BLE001
-            self.failed.emit(f"加载词条官图失败（{type(exc).__name__}: {exc}）")
+            if not self._cancel.is_set():
+                self.failed.emit(self._req_id, f"加载词条官图失败（{type(exc).__name__}: {exc}）")
 
 
 class _SelectedExportWorker(QThread):
@@ -295,6 +303,10 @@ class PublishWorkbenchTab(QWidget):
 
         self._workers: list[QThread] = []
         self._gallery_worker: _GalleryFetchWorker | None = None
+        self._gallery_req_id: int = 0
+        self._page_cache: dict[int, HobbyPage] = {}
+        self._thumb_cache: dict[str, bytes] = {}
+        self._auto_filled_cn_name: str = ""
         self._active_cancelable: QThread | None = None
 
         self._build_ui()
@@ -402,15 +414,17 @@ class PublishWorkbenchTab(QWidget):
         self._candidate_list = QListWidget()
         self._candidate_list.setMaximumHeight(120)
         self._candidate_list.currentRowChanged.connect(self._on_candidate_selected)
+        self._candidate_list.itemClicked.connect(self._on_candidate_clicked)
         s2_outer.addWidget(self._candidate_list)
 
         self._gallery_list = QListWidget()
         self._gallery_list.setViewMode(QListWidget.ViewMode.IconMode)
         self._gallery_list.setIconSize(QSize(96, 96))
-        self._gallery_list.setGridSize(QSize(114, 126))
+        self._gallery_list.setGridSize(QSize(118, 130))
         self._gallery_list.setResizeMode(QListWidget.ResizeMode.Adjust)
         self._gallery_list.setMovement(QListWidget.Movement.Static)
         self._gallery_list.setMinimumHeight(210)
+        self._gallery_list.itemChanged.connect(self._on_gallery_item_changed)
         s2_outer.addWidget(self._gallery_list, stretch=1)
 
         g_ctrl = QHBoxLayout()
@@ -780,7 +794,9 @@ class PublishWorkbenchTab(QWidget):
         self._log(f"Hpoi 检索完成：匹配到 {len(items)} 个候选词条。")
 
         if items:
+            self._candidate_list.blockSignals(True)
             self._candidate_list.setCurrentRow(0)
+            self._candidate_list.blockSignals(False)
             self._on_candidate_selected(0)
 
     def _on_search_failed(self, msg: str) -> None:
@@ -789,62 +805,158 @@ class PublishWorkbenchTab(QWidget):
         self._progress_bar.setFormat("检索失败")
         self._log(msg)
 
+    def _on_candidate_clicked(self, item: QListWidgetItem) -> None:
+        row = self._candidate_list.row(item)
+        if 0 <= row < len(self._candidates):
+            cand = self._candidates[row]
+            if self._current_page is None or self._current_page.hobby_id != cand.hobby_id:
+                self._on_candidate_selected(row)
+
     def _on_candidate_selected(self, row: int) -> None:
         if row < 0 or row >= len(self._candidates):
             return
         cand = self._candidates[row]
+        self._gallery_req_id += 1
+        req_id = self._gallery_req_id
+
         if self._gallery_worker is not None and self._gallery_worker.isRunning():
             self._gallery_worker.request_cancel()
 
+        self._gallery_list.blockSignals(True)
         self._gallery_list.clear()
-        self._gallery_hint.setText(f"正在加载 #{cand.hobby_id} 的官图列表...")
+        self._gallery_list.blockSignals(False)
+
+        cached_page = self._page_cache.get(cand.hobby_id)
+        if cached_page is not None:
+            self._render_gallery_page(cached_page, from_cache=True)
+            missing = [
+                (i, u)
+                for i, u in enumerate(cached_page.images[:16])
+                if u not in self._thumb_cache
+            ]
+            if not missing:
+                return
+
+        self._gallery_hint.setText(f"正在加载 #{cand.hobby_id}「{cand.title[:18]}」的官图列表...")
         self._log(f"加载词条「{cand.title}」(#{cand.hobby_id}) 官图与属性...")
 
-        worker = _GalleryFetchWorker(cand.hobby_id, max_thumbs=16)
+        worker = _GalleryFetchWorker(req_id, cand.hobby_id, max_thumbs=16)
         worker.page_ready.connect(self._on_gallery_page_ready)
         worker.thumb_ready.connect(self._on_gallery_thumb_ready)
-        worker.failed.connect(lambda m: self._log(m))
+        worker.failed.connect(self._on_gallery_failed)
         self._gallery_worker = worker
         self._track_worker(worker)
         worker.start()
 
-    def _on_gallery_page_ready(self, page: HobbyPage) -> None:
+    def _on_gallery_failed(self, req_id: int, msg: str) -> None:
+        if req_id != self._gallery_req_id:
+            return
+        self._gallery_hint.setText("加载词条官图失败")
+        self._log(msg)
+
+    def _style_gallery_item(self, item: QListWidgetItem, idx: int) -> None:
+        checked = item.checkState() == Qt.CheckState.Checked
+        item.setText(f"✓ 官图 {idx + 1:02d}" if checked else f"官图 {idx + 1:02d}")
+        item.setBackground(QBrush(QColor("#dbeafe")) if checked else QBrush(Qt.BrushStyle.NoBrush))
+
+    def _update_gallery_hint(self) -> None:
+        if self._current_page is None:
+            return
+        checked_cnt = len(self._selected_gallery_urls())
+        shown = self._gallery_list.count()
+        total = len(self._current_page.images)
+        self._gallery_hint.setText(
+            f"#{self._current_page.hobby_id} · 共 {total} 张官图（展示前 {shown} 张，已选 {checked_cnt} 张）"
+        )
+
+    def _on_gallery_item_changed(self, item: QListWidgetItem) -> None:
+        idx = self._gallery_list.row(item)
+        if idx < 0:
+            return
+        self._gallery_list.blockSignals(True)
+        self._style_gallery_item(item, idx)
+        self._gallery_list.blockSignals(False)
+        self._update_gallery_hint()
+
+    def _render_gallery_page(self, page: HobbyPage, *, from_cache: bool = False) -> None:
         self._current_page = page
+        self._gallery_list.blockSignals(True)
         self._gallery_list.clear()
         pick_n = self._pick_n_spin.value()
         display_urls = page.images[:16]
         for idx, url in enumerate(display_urls):
-            item = QListWidgetItem(f"官图 {idx + 1:02d}")
+            item = QListWidgetItem()
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Checked if idx < pick_n else Qt.CheckState.Unchecked)
             item.setData(Qt.ItemDataRole.UserRole, url)
             item.setToolTip(url)
+            self._style_gallery_item(item, idx)
+            cached_thumb = self._thumb_cache.get(url)
+            if cached_thumb:
+                pix = QPixmap()
+                if pix.loadFromData(cached_thumb):
+                    item.setIcon(
+                        QIcon(
+                            pix.scaled(
+                                96,
+                                96,
+                                Qt.AspectRatioMode.KeepAspectRatio,
+                                Qt.TransformationMode.SmoothTransformation,
+                            )
+                        )
+                    )
             self._gallery_list.addItem(item)
+        self._gallery_list.blockSignals(False)
 
-        self._gallery_hint.setText(f"共 {len(page.images)} 张官图（展示前 {len(display_urls)} 张，已默认勾选前 {min(pick_n, len(display_urls))} 张）")
-        if not self._cn_name_edit.text().strip():
+        self._update_gallery_hint()
+        cur_cn = self._cn_name_edit.text().strip()
+        if not cur_cn or cur_cn == self._auto_filled_cn_name:
             self._cn_name_edit.setText(page.title)
-        self._log(f"已加载「{page.title}」共 {len(page.images)} 张官图，并提取到 {len(page.attributes)} 项 Hpoi 属性。")
+            self._auto_filled_cn_name = page.title
+        if not from_cache:
+            self._log(f"已加载「{page.title}」(#{page.hobby_id}) 共 {len(page.images)} 张官图，并提取到 {len(page.attributes)} 项 Hpoi 属性。")
         self._apply_current_template()
 
-    def _on_gallery_thumb_ready(self, idx: int, thumb_bytes: bytes) -> None:
+    def _on_gallery_page_ready(self, req_id: int, page: HobbyPage) -> None:
+        self._page_cache[page.hobby_id] = page
+        if req_id != self._gallery_req_id:
+            return
+        self._render_gallery_page(page, from_cache=False)
+
+    def _on_gallery_thumb_ready(self, req_id: int, idx: int, url: str, thumb_bytes: bytes) -> None:
+        self._thumb_cache[url] = thumb_bytes
+        if req_id != self._gallery_req_id:
+            return
         if 0 <= idx < self._gallery_list.count():
+            item = self._gallery_list.item(idx)
+            if item.data(Qt.ItemDataRole.UserRole) != url:
+                return
             pix = QPixmap()
             if pix.loadFromData(thumb_bytes):
-                self._gallery_list.item(idx).setIcon(
+                self._gallery_list.blockSignals(True)
+                item.setIcon(
                     QIcon(pix.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
                 )
+                self._gallery_list.blockSignals(False)
 
     def _on_pick_first_n(self) -> None:
         n = self._pick_n_spin.value()
+        self._gallery_list.blockSignals(True)
         for idx in range(self._gallery_list.count()):
-            self._gallery_list.item(idx).setCheckState(
-                Qt.CheckState.Checked if idx < n else Qt.CheckState.Unchecked
-            )
+            item = self._gallery_list.item(idx)
+            item.setCheckState(Qt.CheckState.Checked if idx < n else Qt.CheckState.Unchecked)
+            self._style_gallery_item(item, idx)
+        self._gallery_list.blockSignals(False)
+        self._update_gallery_hint()
 
     def _on_uncheck_all(self) -> None:
+        self._gallery_list.blockSignals(True)
         for idx in range(self._gallery_list.count()):
-            self._gallery_list.item(idx).setCheckState(Qt.CheckState.Unchecked)
+            item = self._gallery_list.item(idx)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self._style_gallery_item(item, idx)
+        self._gallery_list.blockSignals(False)
+        self._update_gallery_hint()
 
     def _selected_gallery_urls(self) -> list[str]:
         urls: list[str] = []

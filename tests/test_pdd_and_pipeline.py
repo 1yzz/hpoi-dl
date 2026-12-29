@@ -122,6 +122,31 @@ def test_gui_main_window_instantiates_all_five_tabs_offscreen(tmp_path: Path, mo
         win._publish_tab._grade_edit.setText("RG 1/144")
         win._publish_tab._apply_current_template()
         assert "RX-78-2" in win._publish_tab._draft_title_edit.text()
+
+        # Regression test: stale gallery response from an older candidate must not overwrite the active one
+        from hpoi_dl.parser import HobbyPage
+
+        page_old = HobbyPage(
+            hobby_id=116625,
+            node_id=1,
+            title="战锤:荷鲁斯之乱 帝国之拳 MK III型战术军团士兵",
+            images=tuple(f"https://rfx.hpoi.net/gk/pic/n/old_{i}.jpg" for i in range(10)),
+        )
+        page_new = HobbyPage(
+            hobby_id=116627,
+            node_id=2,
+            title="战锤:荷鲁斯之乱 极限战士 MK III型战术军团士兵",
+            images=tuple(f"https://rfx.hpoi.net/gk/pic/n/new_{i}.jpg" for i in range(11)),
+        )
+        win._publish_tab._gallery_req_id = 2
+        win._publish_tab._on_gallery_page_ready(2, page_new)
+        # Simulate late-arriving response from older req_id=1
+        win._publish_tab._on_gallery_page_ready(1, page_old)
+        assert win._publish_tab._current_page is not None
+        assert win._publish_tab._current_page.hobby_id == 116627
+        assert win._publish_tab._gallery_list.count() == 11
+        assert len(win._publish_tab._selected_gallery_urls()) == 4
+        assert win._publish_tab._gallery_list.item(0).text().startswith("✓")
     finally:
         win.close()
         app.processEvents()

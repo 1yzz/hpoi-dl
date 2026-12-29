@@ -10,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QSize, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from hpoi_dl.download import fetch_hobby, fetch_image, make_client, search_hpoi_multi
+from hpoi_dl.joytoy import JoyToyError, JoyToyProduct, fetch_joytoy_product, is_joytoy_url, recognize_joytoy_product
 from hpoi_dl.parser import HobbyPage, SearchCandidate, safe_dirname
 from hpoi_dl.pdd_browser import PddBrowserError, PddEvent, publish_goods
 from hpoi_dl.pipeline import PipelineEvent, export_selected_images
@@ -148,6 +150,80 @@ class _HpoiSearchWorker(QThread):
             self.failed.emit(f"Hpoi 检索失败（{type(exc).__name__}: {exc}）")
         else:
             self.candidates_ready.emit(items)
+
+
+class _JoyToyWorker(QThread):
+    """Resolve a joytoy.com product URL into official images plus a Chinese recognition result."""
+
+    finished_ok = Signal(object, object)
+    failed = Signal(str)
+
+    def __init__(self, url: str, config: VisionConfig) -> None:
+        super().__init__()
+        self._url = url
+        self._config = config
+
+    def run(self) -> None:
+        async def _task() -> tuple[JoyToyProduct, RecognitionResult]:
+            async with make_client(4) as client:
+                product = await fetch_joytoy_product(client, self._url)
+            result = await recognize_joytoy_product(product, self._config)
+            return product, result
+
+        try:
+            product, result = asyncio.run(_task())
+        except (JoyToyError, VisionError) as exc:
+            self.failed.emit(str(exc))
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(f"解析暗源官网链接失败（{type(exc).__name__}: {exc}）")
+        else:
+            self.finished_ok.emit(product, result)
+
+
+class _ThumbWorker(QThread):
+    """Download thumbnails for an already-known image list (JOYTOY CDN or cached Hpoi URLs)."""
+
+    thumb_ready = Signal(int, int, str, bytes)
+
+    def __init__(self, req_id: int, pairs: list[tuple[int, str]]) -> None:
+        super().__init__()
+        self._req_id = req_id
+        self._pairs = pairs
+        self._cancel = threading.Event()
+
+    def request_cancel(self) -> None:
+        self._cancel.set()
+
+    def run(self) -> None:
+        async def _task() -> None:
+            async with make_client(6) as client:
+                sem = asyncio.Semaphore(6)
+
+                async def _one(idx: int, url: str) -> None:
+                    if self._cancel.is_set():
+                        return
+                    async with sem:
+                        if self._cancel.is_set():
+                            return
+                        try:
+                            raw = await fetch_image(client, url)
+                            if self._cancel.is_set():
+                                return
+                            thumb = make_thumbnail_bytes(raw, max_side=200)
+                        except Exception:  # noqa: BLE001
+                            return
+                        if not self._cancel.is_set():
+                            self.thumb_ready.emit(self._req_id, idx, url, thumb)
+
+                await asyncio.gather(
+                    *(asyncio.create_task(_one(idx, url)) for idx, url in self._pairs),
+                    return_exceptions=True,
+                )
+
+        try:
+            asyncio.run(_task())
+        except Exception:  # noqa: BLE001
+            return
 
 
 class _GalleryFetchWorker(QThread):
@@ -302,11 +378,15 @@ class PublishWorkbenchTab(QWidget):
         self._rendered_attrs: dict[str, str] = {}
 
         self._workers: list[QThread] = []
-        self._gallery_worker: _GalleryFetchWorker | None = None
+        self._gallery_worker: QThread | None = None
         self._gallery_req_id: int = 0
         self._page_cache: dict[int, HobbyPage] = {}
         self._thumb_cache: dict[str, bytes] = {}
         self._auto_filled_cn_name: str = ""
+        self._joytoy_candidate: SearchCandidate | None = None
+        self._attach_official_candidate = False
+        self._hpoi_auto_select = True
+        self._search_gen = 0
         self._active_cancelable: QThread | None = None
 
         self._build_ui()
@@ -330,8 +410,8 @@ class PublishWorkbenchTab(QWidget):
         left_layout.setContentsMargins(0, 0, 6, 0)
         left_layout.setSpacing(10)
 
-        # Step 1: Real photo recognition
-        s1_card, s1_outer, s1_header = make_card("步骤 1 · 实拍商品图识别（万代拼装 / 暗源手办）")
+        # Step 1: Real photo recognition or JOYTOY official URL
+        s1_card, s1_outer, s1_header = make_card("步骤 1 · 实拍图识别 / 粘贴暗源官网链接")
         add_photo_btn = QPushButton("选择实拍图")
         add_photo_btn.setObjectName("linkBtn")
         add_photo_btn.clicked.connect(self._on_add_real_photos)
@@ -356,6 +436,24 @@ class PublishWorkbenchTab(QWidget):
         self._recognize_btn.clicked.connect(self._on_recognize)
         hint_row.addWidget(self._recognize_btn)
         s1_outer.addLayout(hint_row)
+
+        url_row = QHBoxLayout()
+        url_row.setContentsMargins(0, 0, 0, 0)
+        url_row.setSpacing(6)
+        self._joytoy_url_edit = QLineEdit()
+        self._joytoy_url_edit.setPlaceholderText(
+            "粘贴暗源官网商品链接（joytoy.com/products/...），直接读取官方名称、货号与高清图"
+        )
+        self._joytoy_url_edit.returnPressed.connect(self._on_parse_joytoy)
+        url_row.addWidget(self._joytoy_url_edit, stretch=1)
+        paste_url_btn = QPushButton("粘贴")
+        paste_url_btn.clicked.connect(self._on_paste_joytoy_url)
+        url_row.addWidget(paste_url_btn)
+        self._joytoy_btn = QPushButton("解析官网链接")
+        self._joytoy_btn.setObjectName("primaryBtn")
+        self._joytoy_btn.clicked.connect(self._on_parse_joytoy)
+        url_row.addWidget(self._joytoy_btn)
+        s1_outer.addLayout(url_row)
 
         # Editable recognized fields
         rgrid = QGridLayout()
@@ -395,7 +493,9 @@ class PublishWorkbenchTab(QWidget):
         search_row.setContentsMargins(0, 0, 0, 0)
         search_row.setSpacing(6)
         self._search_kw_edit = QLineEdit()
-        self._search_kw_edit.setPlaceholderText("输入关键词（支持逗号分隔多词），如：RG RX-78-2 或 暗源 基里曼")
+        self._search_kw_edit.setPlaceholderText(
+            "Hpoi 关键词，或直接粘贴 https://www.joytoy.com/products/... 官网链接"
+        )
         search_row.addWidget(self._search_kw_edit, stretch=1)
         self._search_btn = QPushButton("检索官图")
         self._search_btn.clicked.connect(self._on_manual_search)
@@ -689,10 +789,110 @@ class PublishWorkbenchTab(QWidget):
         self._real_photos.clear()
         self._photo_list.clear()
 
+    def _on_paste_joytoy_url(self) -> None:
+        text = QApplication.clipboard().text().strip()
+        if text:
+            self._joytoy_url_edit.setText(text)
+            if is_joytoy_url(text):
+                self._on_parse_joytoy()
+
+    def _on_parse_joytoy(self) -> None:
+        raw = self._joytoy_url_edit.text().strip() or self._search_kw_edit.text().strip()
+        if not is_joytoy_url(raw):
+            QMessageBox.information(
+                self,
+                "请粘贴暗源官网链接",
+                "请粘贴 joytoy.com 商品页链接，例如：\nhttps://www.joytoy.com/products/商品英文名",
+            )
+            return
+        self._joytoy_url_edit.setText(raw)
+        self._joytoy_btn.setEnabled(False)
+        self._recognize_btn.setEnabled(False)
+        self._attach_official_candidate = False
+        self._progress_bar.setRange(0, 0)
+        self._progress_bar.setFormat("正在解析暗源官网商品链接...")
+        self._log(f"正在读取暗源官网商品：{raw}")
+
+        worker = _JoyToyWorker(raw, self._settings_tab.vision_config())
+        worker.finished_ok.connect(self._on_joytoy_done)
+        worker.failed.connect(self._on_joytoy_failed)
+        worker.finished.connect(self._on_joytoy_worker_finished)
+        self._track_worker(worker)
+        worker.start()
+
+    def _on_joytoy_worker_finished(self) -> None:
+        self._joytoy_btn.setEnabled(True)
+        self._recognize_btn.setEnabled(True)
+
+    def _on_joytoy_failed(self, msg: str) -> None:
+        self._progress_bar.setRange(0, 100)
+        self._progress_bar.setValue(0)
+        self._progress_bar.setFormat("官网解析失败")
+        self._log(f"暗源官网解析失败：{msg}")
+        QMessageBox.warning(self, "暗源官网解析失败", msg)
+
+    def _on_joytoy_done(self, product: JoyToyProduct, result: RecognitionResult) -> None:
+        page = product.to_hobby_page(result.cn_name)
+        self._page_cache[page.hobby_id] = page
+        self._joytoy_candidate = SearchCandidate(
+            hobby_id=page.hobby_id,
+            title=f"暗源官网 · {result.cn_name}",
+            cover_url=page.images[0] if page.images else "",
+            tags=("JOYTOY官网", product.series, product.scale),
+            detail=product.url,
+            score=100.0,
+        )
+        self._attach_official_candidate = True
+        self._fill_from_recognition(result, search=False)
+        self._candidates = [self._joytoy_candidate]
+        self._rebuild_candidate_list(select_row=0)
+        self._on_candidate_selected(0)
+        self._log(
+            f"已从暗源官网载入「{product.name}」：货号 {product.sku or '无'}，"
+            f"官方图片 {len(page.images)} 张。下方列表第一条为官网原图，其后为 Hpoi 近似词条。"
+        )
+        keywords = result.effective_keywords()
+        if keywords:
+            self._start_hpoi_search(keywords, auto_select=False)
+
+    def _fill_from_recognition(self, result: RecognitionResult, *, search: bool) -> None:
+        self._recognition = result
+        self._brand_combo.setCurrentText(result.brand)
+        self._grade_edit.setText(result.grade_or_scale)
+        self._code_edit.setText(result.model_code)
+        self._series_edit.setText(result.series)
+        self._cn_name_edit.setText(result.cn_name)
+        self._auto_filled_cn_name = result.cn_name
+        keywords = result.effective_keywords()
+        self._search_kw_edit.setText(", ".join(keywords[:3]))
+
+        conf_pct = int(round(result.confidence * 100))
+        if result.ocr_text:
+            preview = " | ".join(line.strip() for line in result.ocr_text.splitlines() if line.strip())[:160]
+            self._log(f"本地 OCR 提取文字：{preview}")
+        self._log(
+            f"识别完成（置信度 {conf_pct}%）：{result.brand} · {result.grade_or_scale} · {result.cn_name}"
+            + (f"（{result.notes}）" if result.notes else "")
+        )
+
+        best_tpl = self._store.pick_best_for_brand(result.brand, self._templates)
+        if best_tpl is not None:
+            for idx in range(self._tpl_combo.count()):
+                if self._tpl_combo.itemData(idx) == best_tpl.id:
+                    self._tpl_combo.setCurrentIndex(idx)
+                    break
+            self._pick_n_spin.setValue(best_tpl.detail_image_count)
+
+        self._apply_current_template()
+        if search:
+            self._attach_official_candidate = False
+            self._start_hpoi_search(keywords, auto_select=True)
+
     def _on_recognize(self) -> None:
         if not self._real_photos:
             QMessageBox.information(self, "请先选择实拍图", "请先选择或拖入至少 1 张商品实拍图片。")
             return
+        self._attach_official_candidate = False
         self._recognize_btn.setEnabled(False)
         cfg = self._settings_tab.vision_config()
         mode_desc = "本地离线 OCR + DeepSeek 推理" if cfg.mode == "ocr_llm" else "云端多模态视觉识别"
@@ -712,35 +912,7 @@ class PublishWorkbenchTab(QWidget):
         worker.start()
 
     def _on_recognition_done(self, result: RecognitionResult) -> None:
-        self._recognition = result
-        self._brand_combo.setCurrentText(result.brand)
-        self._grade_edit.setText(result.grade_or_scale)
-        self._code_edit.setText(result.model_code)
-        self._series_edit.setText(result.series)
-        self._cn_name_edit.setText(result.cn_name)
-        keywords = result.effective_keywords()
-        self._search_kw_edit.setText(", ".join(keywords[:3]))
-
-        conf_pct = int(round(result.confidence * 100))
-        if result.ocr_text:
-            preview = " | ".join(line.strip() for line in result.ocr_text.splitlines() if line.strip())[:160]
-            self._log(f"本地 OCR 提取文字：{preview}")
-        self._log(
-            f"识别完成（置信度 {conf_pct}%）：{result.brand} · {result.grade_or_scale} · {result.cn_name}"
-            + (f"（{result.notes}）" if result.notes else "")
-        )
-
-        # Auto-select best template for the recognized brand
-        best_tpl = self._store.pick_best_for_brand(result.brand, self._templates)
-        if best_tpl is not None:
-            for idx in range(self._tpl_combo.count()):
-                if self._tpl_combo.itemData(idx) == best_tpl.id:
-                    self._tpl_combo.setCurrentIndex(idx)
-                    break
-            self._pick_n_spin.setValue(best_tpl.detail_image_count)
-
-        self._apply_current_template()
-        self._start_hpoi_search(keywords)
+        self._fill_from_recognition(result, search=True)
 
     def _on_recognition_failed(self, msg: str) -> None:
         self._progress_bar.setRange(0, 100)
@@ -751,14 +923,22 @@ class PublishWorkbenchTab(QWidget):
 
     # ---------- Step 2: Hpoi Search & Gallery Selection ----------
     def _on_manual_search(self) -> None:
-        raw = self._search_kw_edit.text().strip() or self._cn_name_edit.text().strip()
-        if not raw:
-            QMessageBox.information(self, "请输入搜索词", "请先输入商品关键词或先执行 AI 实拍图识别。")
+        raw = self._search_kw_edit.text().strip() or self._joytoy_url_edit.text().strip() or self._cn_name_edit.text().strip()
+        if is_joytoy_url(raw):
+            self._joytoy_url_edit.setText(raw)
+            self._on_parse_joytoy()
             return
+        if not raw:
+            QMessageBox.information(self, "请输入搜索词", "请先输入商品关键词、暗源官网链接，或先执行 AI 实拍图识别。")
+            return
+        self._attach_official_candidate = False
         keywords = [seg.strip() for seg in raw.replace("，", ",").split(",") if seg.strip()]
-        self._start_hpoi_search(keywords)
+        self._start_hpoi_search(keywords, auto_select=True)
 
-    def _start_hpoi_search(self, keywords: list[str]) -> None:
+    def _start_hpoi_search(self, keywords: list[str], *, auto_select: bool = True) -> None:
+        self._hpoi_auto_select = auto_select
+        self._search_gen += 1
+        search_gen = self._search_gen
         self._search_btn.setEnabled(False)
         self._progress_bar.setRange(0, 0)
         self._progress_bar.setFormat("正在 Hpoi 检索对应商品官图词条...")
@@ -770,33 +950,58 @@ class PublishWorkbenchTab(QWidget):
             grade_or_scale=self._grade_edit.text().strip(),
             model_code=self._code_edit.text().strip(),
         )
-        worker.candidates_ready.connect(self._on_candidates_ready)
-        worker.failed.connect(self._on_search_failed)
+        worker.candidates_ready.connect(lambda items, gen=search_gen: self._on_candidates_ready_gen(gen, items))
+        worker.failed.connect(lambda msg, gen=search_gen: self._on_search_failed_gen(gen, msg))
         worker.finished.connect(lambda: self._search_btn.setEnabled(True))
         self._track_worker(worker)
         worker.start()
 
-    def _on_candidates_ready(self, items: list[SearchCandidate]) -> None:
-        self._candidates = items
+    def _on_candidates_ready_gen(self, gen: int, items: list[SearchCandidate]) -> None:
+        if gen != self._search_gen:
+            return
+        self._on_candidates_ready(items)
+
+    def _on_search_failed_gen(self, gen: int, msg: str) -> None:
+        if gen != self._search_gen:
+            return
+        self._on_search_failed(msg)
+
+    def _candidate_label(self, item: SearchCandidate) -> str:
+        if item.hobby_id < 0:
+            return item.title
+        tags_str = " / ".join(item.tags[:3])
+        text = f"#{item.hobby_id}  {item.title}"
+        return f"{text}  [{tags_str}]" if tags_str else text
+
+    def _rebuild_candidate_list(self, select_row: int | None) -> None:
         self._candidate_list.blockSignals(True)
         self._candidate_list.clear()
-        for item in items:
-            tags_str = " / ".join(item.tags[:3])
-            text = f"#{item.hobby_id}  {item.title}" + (f"  [{tags_str}]" if tags_str else "")
-            lw_item = QListWidgetItem(text)
-            lw_item.setToolTip(item.url)
+        for item in self._candidates:
+            lw_item = QListWidgetItem(self._candidate_label(item))
+            lw_item.setToolTip(item.detail or item.url)
             self._candidate_list.addItem(lw_item)
+        if select_row is not None and 0 <= select_row < self._candidate_list.count():
+            self._candidate_list.setCurrentRow(select_row)
         self._candidate_list.blockSignals(False)
 
+    def _on_candidates_ready(self, items: list[SearchCandidate]) -> None:
+        official = self._joytoy_candidate if self._attach_official_candidate else None
+        if official is not None:
+            items = [official] + [item for item in items if item.hobby_id != official.hobby_id]
+        self._candidates = items
+        self._rebuild_candidate_list(select_row=0 if items else None)
+
+        hpoi_count = sum(1 for item in items if item.hobby_id > 0)
         self._progress_bar.setRange(0, 100)
         self._progress_bar.setValue(100 if items else 0)
-        self._progress_bar.setFormat(f"匹配到 {len(items)} 个 Hpoi 词条")
-        self._log(f"Hpoi 检索完成：匹配到 {len(items)} 个候选词条。")
+        if official is not None:
+            self._progress_bar.setFormat(f"暗源官网原图 + {hpoi_count} 个 Hpoi 近似词条")
+            self._log(f"Hpoi 近似词条 {hpoi_count} 个已列出。当前仍使用暗源官网原图，可点列表切换。")
+        else:
+            self._progress_bar.setFormat(f"匹配到 {hpoi_count} 个 Hpoi 词条")
+            self._log(f"Hpoi 检索完成：匹配到 {hpoi_count} 个候选词条。")
 
-        if items:
-            self._candidate_list.blockSignals(True)
-            self._candidate_list.setCurrentRow(0)
-            self._candidate_list.blockSignals(False)
+        if items and self._hpoi_auto_select:
             self._on_candidate_selected(0)
 
     def _on_search_failed(self, msg: str) -> None:
@@ -829,13 +1034,8 @@ class PublishWorkbenchTab(QWidget):
         cached_page = self._page_cache.get(cand.hobby_id)
         if cached_page is not None:
             self._render_gallery_page(cached_page, from_cache=True)
-            missing = [
-                (i, u)
-                for i, u in enumerate(cached_page.images[:16])
-                if u not in self._thumb_cache
-            ]
-            if not missing:
-                return
+            self._start_missing_thumbs(cached_page, req_id)
+            return
 
         self._gallery_hint.setText(f"正在加载 #{cand.hobby_id}「{cand.title[:18]}」的官图列表...")
         self._log(f"加载词条「{cand.title}」(#{cand.hobby_id}) 官图与属性...")
@@ -844,6 +1044,16 @@ class PublishWorkbenchTab(QWidget):
         worker.page_ready.connect(self._on_gallery_page_ready)
         worker.thumb_ready.connect(self._on_gallery_thumb_ready)
         worker.failed.connect(self._on_gallery_failed)
+        self._gallery_worker = worker
+        self._track_worker(worker)
+        worker.start()
+
+    def _start_missing_thumbs(self, page: HobbyPage, req_id: int) -> None:
+        missing = [(idx, url) for idx, url in enumerate(page.images[:16]) if url not in self._thumb_cache]
+        if not missing:
+            return
+        worker = _ThumbWorker(req_id, missing)
+        worker.thumb_ready.connect(self._on_gallery_thumb_ready)
         self._gallery_worker = worker
         self._track_worker(worker)
         worker.start()
@@ -865,9 +1075,8 @@ class PublishWorkbenchTab(QWidget):
         checked_cnt = len(self._selected_gallery_urls())
         shown = self._gallery_list.count()
         total = len(self._current_page.images)
-        self._gallery_hint.setText(
-            f"#{self._current_page.hobby_id} · 共 {total} 张官图（展示前 {shown} 张，已选 {checked_cnt} 张）"
-        )
+        source = "暗源官网" if self._current_page.hobby_id < 0 else f"#{self._current_page.hobby_id}"
+        self._gallery_hint.setText(f"{source} · 共 {total} 张官图（展示前 {shown} 张，已选 {checked_cnt} 张）")
 
     def _on_gallery_item_changed(self, item: QListWidgetItem) -> None:
         idx = self._gallery_list.row(item)
@@ -982,7 +1191,7 @@ class PublishWorkbenchTab(QWidget):
 
         title_part = self._cn_name_edit.text().strip() or (self._current_page.title if self._current_page else "product")
         hid = self._current_page.hobby_id if self._current_page else 0
-        folder_name = safe_dirname(title_part, hid) if hid else f"{safe_dirname(title_part, 0)}_1x1"
+        folder_name = safe_dirname(title_part, abs(hid)) if hid else f"{safe_dirname(title_part, 0)}_1x1"
         out_dir = str(Path(self._settings_tab.workbench_out_dir()) / folder_name)
         options = self._settings_tab.workbench_export_options()
 

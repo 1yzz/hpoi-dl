@@ -9,6 +9,9 @@
 1. **实拍商品图多模态识别（万代 / 暗源专精）**
    - 支持拖拽或选择 1–4 张实拍图（包装盒正面/侧面/条码或拆盒实物），自动提取品牌、品类、系列、等级/比例（`HG / RG / MG / PG / 1/18` 等）、型号/货号（`RX-78-2` / `JTxxxx`）、中文全称与 Hpoi 搜索词。
    - **双引擎识图（仅需 DeepSeek API Key 即可开箱即用）**：默认内置 **DeepSeek + 本地离线 RapidOCR**（仅约 30MB、纯 CPU 秒出盒面文字，由 DeepSeek 精准推理万代/暗源型号与 Hpoi 搜索词）；同时也内置 **智谱 GLM-4V-Flash（官方免费视觉 API）**、硅基流动、阿里百炼 Qwen-VL、火山豆包、OpenAI GPT-4o 等云端多模态预设；API Key 在 Windows 上通过系统 **DPAPI** 加密保存。
+1.1 **暗源官网链接直读（准确率优先）**
+   - 在工作台粘贴 `https://www.joytoy.com/products/...` 商品链接，直接调用暗源官网接口读取官方英文名、SKU/货号、比例、售价，以及 `imgcn.joytoy.com` 全套高清主图与详情图。
+   - 已配置 DeepSeek（或其他文本模型）时，会把官网英文名规范成中文商品名和 Hpoi 搜索词；未配置时使用内置战团/兵种词典兜底。官网原图默认作为详情图来源，Hpoi 近似词条列在下方可一键切换。
 2. **Hpoi 官图检索与 4 张 1:1 JPG 详情图导出**
    - 自动检索 Hpoi 词条并按品牌/型号/比例智能排序，选中词条后同步拉取结构化属性（比例、尺寸、材质、厂商、发售日）与高清官图缩略图。
    - 默认自动勾选前 **4 张**官图（可自由调整勾选），复用异步下载 + OpenCV 多进程池（`ProcessPoolExecutor`）一键导出 **1:1 比例 JPG（1080px、纯白背景、自动体积控制）**。
@@ -86,6 +89,7 @@ hpoi-dl/
     ├── pipeline.py              # 异步下载 + ProcessPoolExecutor 多进程导出流水线
     ├── secrets.py               # Windows DPAPI 凭据加密与本地数据目录管理
     ├── vision.py                # OpenAI 兼容多模态实拍图识别（万代/暗源专精）
+    ├── joytoy.py                # 暗源官网 joytoy.com 商品链接解析与中文名规范化
     ├── templates.py             # 可复用发布模板存储、占位符渲染与 60 字符标题控制
     ├── pdd_browser.py           # 拼多多 MMS 持久化 Profile 会话、内嵌扫码与自动发品
     ├── gui.py                   # PySide6 多标签主窗口

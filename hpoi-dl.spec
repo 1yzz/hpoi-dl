@@ -17,6 +17,7 @@ hiddenimports = [
     "hpoi_dl.parser",
     "hpoi_dl.secrets",
     "hpoi_dl.vision",
+    "hpoi_dl.joytoy",
     "hpoi_dl.templates",
     "hpoi_dl.pdd_browser",
     "hpoi_dl.ui",

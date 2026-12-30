@@ -7,7 +7,9 @@ import pytest
 from hpoi_dl.download import make_client, search_hpoi_multi
 from hpoi_dl.parser import (
     SearchCandidate,
+    is_hpoi_hobby_url,
     parse_hobby_ids,
+    parse_hpoi_hobby_id,
     parse_page,
     parse_search_results,
     rank_candidates,
@@ -73,6 +75,56 @@ def test_parse_hobby_ids_preserves_order_and_flags_invalid():
     ids, invalid = parse_hobby_ids("https://www.hpoi.net/hobby/95931, 85047, bad_token, 95931")
     assert ids == [95931, 85047]
     assert invalid == ["bad_token"]
+
+
+def test_parse_hpoi_hobby_id_accepts_net_and_com_entry_pages():
+    assert parse_hpoi_hobby_id("https://www.hpoi.net/hobby/116627") == 116627
+    assert parse_hpoi_hobby_id("https://www.hpoi.com/hobby/116627?from=share") == 116627
+    assert parse_hpoi_hobby_id("hpoi.com/hobby/116625") == 116625
+    assert parse_hpoi_hobby_id("https://www.hpoi.net.cn/hobby/95931") == 95931
+    assert is_hpoi_hobby_url("https://www.joytoy.com/products/example") is False
+    assert parse_hpoi_hobby_id("极限战士 MK III") is None
+    ids, invalid = parse_hobby_ids("https://www.hpoi.com/hobby/116627")
+    assert ids == [116627]
+    assert invalid == []
+
+
+@pytest.mark.asyncio
+async def test_hpoi_com_link_loads_official_gallery_in_workbench(tmp_path, monkeypatch):
+    monkeypatch.setenv("HPOI_DL_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    from hpoi_dl.gui import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow()
+    tab = win._publish_tab
+    try:
+        tab._joytoy_url_edit.setText("https://www.hpoi.com/hobby/116627")
+        tab._on_parse_link()
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            app.processEvents()
+            page = tab._current_page
+            if page is not None and page.hobby_id == 116627 and tab._gallery_list.count() == 11:
+                item = tab._gallery_list.item(0)
+                if item is not None and not item.icon().isNull() and "极限战士" in tab._cn_name_edit.text():
+                    break
+            time.sleep(0.05)
+        assert tab._current_page is not None
+        assert tab._current_page.hobby_id == 116627
+        assert tab._gallery_list.count() == 11
+        assert "极限战士" in tab._cn_name_edit.text()
+        assert tab._gallery_hint.text().startswith("#116627")
+        assert tab._candidate_list.count() == 1
+        assert "116627" in tab._candidate_list.item(0).text() or "极限战士" in tab._candidate_list.item(0).text()
+    finally:
+        win.close()
+        app.processEvents()
 
 
 def test_parse_page_extracts_images_and_structured_attributes():

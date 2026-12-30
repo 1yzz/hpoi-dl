@@ -159,7 +159,7 @@ class BatchExportTab(QWidget):
         self._url_input = QPlainTextEdit()
         self._url_input.setPlaceholderText(
             "粘贴 Hpoi 词条链接或编号（支持多个，换行 / 空格 / 逗号分隔）\n"
-            "例如：https://www.hpoi.net/hobby/95931"
+            "例如：https://www.hpoi.net/hobby/95931 或 https://www.hpoi.com/hobby/95931"
         )
         self._url_input.setFixedHeight(88)
         self._url_input.textChanged.connect(self._update_input_hint)
@@ -409,7 +409,7 @@ class BatchExportTab(QWidget):
         ids, invalid = self._parse_input_ids()
         if not ids and not invalid:
             self._input_hint.setObjectName("hint")
-            self._input_hint.setText("支持 https://www.hpoi.net/hobby/编号 或纯数字")
+            self._input_hint.setText("支持 hpoi.net / hpoi.com 的 /hobby/编号 链接，或纯数字")
         elif invalid:
             self._input_hint.setObjectName("warnHint")
             self._input_hint.setText(f"已识别 {len(ids)} 个词条，忽略 {len(invalid)} 项无效输入")

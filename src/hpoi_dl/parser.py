@@ -10,7 +10,10 @@ from bs4 import BeautifulSoup, Tag
 
 BASE_URL = "https://www.hpoi.net"
 
-_HOBBY_URL_RE = re.compile(r"hpoi\.net(?:\.cn)?/hobby/(\d+)", re.IGNORECASE)
+_HOBBY_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?hpoi\.(?:com|net(?:\.cn)?)/hobby/(\d+)",
+    re.IGNORECASE,
+)
 _HOBBY_HREF_RE = re.compile(r"/hobby/(\d+)")
 _INIT_RE = re.compile(r"fn\.init\(\s*fn\s*,\s*(\d+)\s*,\s*(\d+)\s*\)")
 _PIC_RE = re.compile(r"^(?P<root>https?://[^/]+/gk/pic/)(?:s|n|raw)/(?P<path>[^?#]+)")
@@ -45,6 +48,18 @@ class SearchCandidate:
     @property
     def url(self) -> str:
         return f"{BASE_URL}/hobby/{self.hobby_id}"
+
+
+def parse_hpoi_hobby_id(text: str) -> int | None:
+    """Return the hobby id from an Hpoi entry URL, including hpoi.com / hpoi.net / hpoi.net.cn."""
+    match = _HOBBY_URL_RE.search((text or "").strip())
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def is_hpoi_hobby_url(text: str) -> bool:
+    return parse_hpoi_hobby_id(text) is not None
 
 
 def parse_hobby_ids(text: str) -> tuple[list[int], list[str]]:

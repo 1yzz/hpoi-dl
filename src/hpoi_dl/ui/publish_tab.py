@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from hpoi_dl.download import fetch_hobby, fetch_image, make_client, search_hpoi_multi
 from hpoi_dl.joytoy import JoyToyError, JoyToyProduct, fetch_joytoy_product, is_joytoy_url, recognize_joytoy_product
-from hpoi_dl.parser import HobbyPage, SearchCandidate, safe_dirname
+from hpoi_dl.parser import HobbyPage, SearchCandidate, is_hpoi_hobby_url, parse_hpoi_hobby_id, safe_dirname
 from hpoi_dl.pdd_browser import PddBrowserError, PddEvent, publish_goods
 from hpoi_dl.pipeline import PipelineEvent, export_selected_images
 from hpoi_dl.process import ExportOptions, ExportResult, make_thumbnail_bytes
@@ -386,6 +386,7 @@ class PublishWorkbenchTab(QWidget):
         self._joytoy_candidate: SearchCandidate | None = None
         self._attach_official_candidate = False
         self._hpoi_auto_select = True
+        self._hpoi_link_fill = False
         self._search_gen = 0
         self._active_cancelable: QThread | None = None
 
@@ -410,8 +411,8 @@ class PublishWorkbenchTab(QWidget):
         left_layout.setContentsMargins(0, 0, 6, 0)
         left_layout.setSpacing(10)
 
-        # Step 1: Real photo recognition or JOYTOY official URL
-        s1_card, s1_outer, s1_header = make_card("步骤 1 · 实拍图识别 / 粘贴暗源官网链接")
+        # Step 1: Real photo recognition or product URL
+        s1_card, s1_outer, s1_header = make_card("步骤 1 · 实拍图识别 / 粘贴商品链接")
         add_photo_btn = QPushButton("选择实拍图")
         add_photo_btn.setObjectName("linkBtn")
         add_photo_btn.clicked.connect(self._on_add_real_photos)
@@ -442,16 +443,16 @@ class PublishWorkbenchTab(QWidget):
         url_row.setSpacing(6)
         self._joytoy_url_edit = QLineEdit()
         self._joytoy_url_edit.setPlaceholderText(
-            "粘贴暗源官网商品链接（joytoy.com/products/...），直接读取官方名称、货号与高清图"
+            "粘贴 joytoy.com 商品链接，或 Hpoi 词条页（hpoi.net / hpoi.com/hobby/编号）"
         )
-        self._joytoy_url_edit.returnPressed.connect(self._on_parse_joytoy)
+        self._joytoy_url_edit.returnPressed.connect(self._on_parse_link)
         url_row.addWidget(self._joytoy_url_edit, stretch=1)
         paste_url_btn = QPushButton("粘贴")
         paste_url_btn.clicked.connect(self._on_paste_joytoy_url)
         url_row.addWidget(paste_url_btn)
-        self._joytoy_btn = QPushButton("解析官网链接")
+        self._joytoy_btn = QPushButton("解析链接")
         self._joytoy_btn.setObjectName("primaryBtn")
-        self._joytoy_btn.clicked.connect(self._on_parse_joytoy)
+        self._joytoy_btn.clicked.connect(self._on_parse_link)
         url_row.addWidget(self._joytoy_btn)
         s1_outer.addLayout(url_row)
 
@@ -494,7 +495,7 @@ class PublishWorkbenchTab(QWidget):
         search_row.setSpacing(6)
         self._search_kw_edit = QLineEdit()
         self._search_kw_edit.setPlaceholderText(
-            "Hpoi 关键词，或直接粘贴 https://www.joytoy.com/products/... 官网链接"
+            "Hpoi 关键词，或粘贴 joytoy.com / hpoi.net / hpoi.com 商品链接"
         )
         search_row.addWidget(self._search_kw_edit, stretch=1)
         self._search_btn = QPushButton("检索官图")
@@ -795,22 +796,53 @@ class PublishWorkbenchTab(QWidget):
         text = QApplication.clipboard().text().strip()
         if text:
             self._joytoy_url_edit.setText(text)
-            if is_joytoy_url(text):
-                self._on_parse_joytoy()
+            if is_joytoy_url(text) or is_hpoi_hobby_url(text):
+                self._on_parse_link()
+
+    def _on_parse_link(self) -> None:
+        raw = self._joytoy_url_edit.text().strip() or self._search_kw_edit.text().strip()
+        hobby_id = parse_hpoi_hobby_id(raw)
+        if hobby_id is not None:
+            self._joytoy_url_edit.setText(raw)
+            self._on_parse_hpoi_link(hobby_id, raw)
+            return
+        self._on_parse_joytoy()
+
+    def _on_parse_hpoi_link(self, hobby_id: int, raw: str) -> None:
+        self._attach_official_candidate = False
+        self._joytoy_candidate = None
+        self._hpoi_link_fill = True
+        self._search_kw_edit.setText(raw)
+        candidate = SearchCandidate(
+            hobby_id=hobby_id,
+            title=f"Hpoi #{hobby_id}",
+            cover_url=f"https://www.hpoi.net/hobby/{hobby_id}",
+            tags=("Hpoi词条",),
+            detail=raw,
+            score=100.0,
+        )
+        self._candidates = [candidate]
+        self._rebuild_candidate_list(select_row=0)
+        self._log(f"已识别 Hpoi 词条链接，正在读取 #{hobby_id} 的官图与属性...")
+        self._on_candidate_selected(0)
 
     def _on_parse_joytoy(self) -> None:
         raw = self._joytoy_url_edit.text().strip() or self._search_kw_edit.text().strip()
         if not is_joytoy_url(raw):
             QMessageBox.information(
                 self,
-                "请粘贴暗源官网链接",
-                "请粘贴 joytoy.com 商品页链接，例如：\nhttps://www.joytoy.com/products/商品英文名",
+                "请粘贴商品链接",
+                "请粘贴 joytoy.com 商品页，或 Hpoi 词条页，例如：\n"
+                "https://www.joytoy.com/products/商品英文名\n"
+                "https://www.hpoi.net/hobby/116627\n"
+                "https://www.hpoi.com/hobby/116627",
             )
             return
         self._joytoy_url_edit.setText(raw)
         self._joytoy_btn.setEnabled(False)
         self._recognize_btn.setEnabled(False)
         self._attach_official_candidate = False
+        self._hpoi_link_fill = False
         self._progress_bar.setRange(0, 0)
         self._progress_bar.setFormat("正在解析暗源官网商品链接...")
         self._log(f"正在读取暗源官网商品：{raw}")
@@ -895,6 +927,7 @@ class PublishWorkbenchTab(QWidget):
             QMessageBox.information(self, "请先选择实拍图", "请先选择或拖入至少 1 张商品实拍图片。")
             return
         self._attach_official_candidate = False
+        self._hpoi_link_fill = False
         self._recognize_btn.setEnabled(False)
         cfg = self._settings_tab.vision_config()
         mode_desc = "本地离线 OCR + DeepSeek 推理" if cfg.mode == "ocr_llm" else "云端多模态视觉识别"
@@ -926,12 +959,12 @@ class PublishWorkbenchTab(QWidget):
     # ---------- Step 2: Hpoi Search & Gallery Selection ----------
     def _on_manual_search(self) -> None:
         raw = self._search_kw_edit.text().strip() or self._joytoy_url_edit.text().strip() or self._cn_name_edit.text().strip()
-        if is_joytoy_url(raw):
+        if is_joytoy_url(raw) or is_hpoi_hobby_url(raw):
             self._joytoy_url_edit.setText(raw)
-            self._on_parse_joytoy()
+            self._on_parse_link()
             return
         if not raw:
-            QMessageBox.information(self, "请输入搜索词", "请先输入商品关键词、暗源官网链接，或先执行 AI 实拍图识别。")
+            QMessageBox.information(self, "请输入搜索词", "请先输入商品关键词、商品链接，或先执行 AI 实拍图识别。")
             return
         self._attach_official_candidate = False
         keywords = [seg.strip() for seg in raw.replace("，", ",").split(",") if seg.strip()]
@@ -1138,7 +1171,50 @@ class PublishWorkbenchTab(QWidget):
             self._auto_filled_cn_name = page.title
         if not from_cache:
             self._log(f"已加载「{page.title}」(#{page.hobby_id}) 共 {len(page.images)} 张官图，并提取到 {len(page.attributes)} 项 Hpoi 属性。")
+        if page.hobby_id > 0:
+            self._refresh_candidate_title(page)
+            if self._hpoi_link_fill:
+                self._apply_hpoi_page_fields(page)
         self._apply_current_template()
+
+    def _refresh_candidate_title(self, page: HobbyPage) -> None:
+        for idx, cand in enumerate(self._candidates):
+            if cand.hobby_id != page.hobby_id or cand.title == page.title:
+                continue
+            self._candidates[idx] = SearchCandidate(
+                hobby_id=cand.hobby_id,
+                title=page.title,
+                cover_url=cand.cover_url,
+                tags=cand.tags,
+                detail=cand.detail,
+                score=cand.score,
+            )
+            item = self._candidate_list.item(idx)
+            if item is not None:
+                item.setText(self._candidate_label(self._candidates[idx]))
+
+    def _apply_hpoi_page_fields(self, page: HobbyPage) -> None:
+        attrs = page.attributes
+        maker = attrs.get("制作") or attrs.get("厂商") or attrs.get("生产厂商") or ""
+        maker_l = maker.lower()
+        if "万代" in maker or "bandai" in maker_l:
+            self._brand_combo.setCurrentText("万代")
+        elif "暗源" in maker or "joytoy" in maker_l:
+            self._brand_combo.setCurrentText("暗源")
+        elif maker:
+            self._brand_combo.setCurrentText(maker)
+        scale = attrs.get("比例") or attrs.get("规格") or ""
+        series_grade = attrs.get("系列") or ""
+        if scale:
+            self._grade_edit.setText(scale if not series_grade or series_grade in scale else f"{series_grade} {scale}")
+        elif series_grade:
+            self._grade_edit.setText(series_grade)
+        work = attrs.get("作品") or attrs.get("原作") or ""
+        if work:
+            self._series_edit.setText(work)
+        code = attrs.get("货号") or attrs.get("编号") or ""
+        if code:
+            self._code_edit.setText(code)
 
     def _on_gallery_page_ready(self, req_id: int, page: HobbyPage) -> None:
         self._page_cache[page.hobby_id] = page

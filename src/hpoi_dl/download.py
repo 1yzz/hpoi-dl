@@ -1,18 +1,29 @@
-"""Network access: entry pages, gallery batches and image bytes."""
+"""Network access: entry pages, search queries, gallery batches and image bytes."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from dataclasses import replace
 
 import httpx
 
-from hpoi_dl.parser import BASE_URL, HobbyPage, gallery_url, parse_gallery_fragment, parse_page
+from hpoi_dl.parser import (
+    BASE_URL,
+    HobbyPage,
+    SearchCandidate,
+    gallery_url,
+    parse_gallery_fragment,
+    parse_page,
+    parse_search_results,
+    rank_candidates,
+    search_url,
+)
 
 HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     ),
     "Referer": f"{BASE_URL}/",
     "Accept-Language": "zh-CN,zh;q=0.9",
@@ -53,6 +64,61 @@ async def get(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Response:
             raise FetchError(f"服务器返回 {response.status_code}")
         return response
     raise FetchError(f"{reason}，已重试 {RETRIES} 次")
+
+
+async def search_hpoi(
+    client: httpx.AsyncClient,
+    keyword: str,
+    *,
+    category: int | None = None,
+    limit: int = 15,
+) -> list[SearchCandidate]:
+    """Search Hpoi by keyword and return parsed candidate entries."""
+    cleaned = keyword.strip()
+    if not cleaned:
+        return []
+    response = await get(client, search_url(cleaned, category=category))
+    return parse_search_results(response.text, limit=limit)
+
+
+async def search_hpoi_multi(
+    client: httpx.AsyncClient,
+    keywords: Sequence[str],
+    *,
+    brand: str = "",
+    grade_or_scale: str = "",
+    model_code: str = "",
+    limit: int = 15,
+) -> list[SearchCandidate]:
+    """Run one or more Hpoi searches, deduplicate results, and rank by relevance."""
+    cleaned_queries: list[str] = []
+    for kw in keywords:
+        text = kw.strip()
+        if text and text not in cleaned_queries:
+            cleaned_queries.append(text)
+    if not cleaned_queries:
+        return []
+
+    merged: list[SearchCandidate] = []
+    seen_ids: set[int] = set()
+    for query in cleaned_queries[:4]:
+        batch = await search_hpoi(client, query, limit=limit)
+        for item in batch:
+            if item.hobby_id not in seen_ids:
+                seen_ids.add(item.hobby_id)
+                merged.append(item)
+        # If the first most-specific query already yielded plenty of high-signal matches, stop early.
+        if len(merged) >= limit:
+            break
+
+    ranked = rank_candidates(
+        merged,
+        brand=brand,
+        grade_or_scale=grade_or_scale,
+        model_code=model_code,
+        query_text=" ".join(cleaned_queries[:2]),
+    )
+    return ranked[:limit]
 
 
 async def fetch_hobby(client: httpx.AsyncClient, hobby_id: int) -> HobbyPage:

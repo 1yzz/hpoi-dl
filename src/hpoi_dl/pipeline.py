@@ -6,7 +6,7 @@ import asyncio
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -161,6 +161,111 @@ async def preview_hobbies(
                     ),
                 )
     return results
+
+
+async def export_selected_images(
+    image_sources: Sequence[str],
+    out_dir: str,
+    options: ExportOptions,
+    *,
+    concurrency: int = 6,
+    cancel_event: threading.Event | None = None,
+    on_event: EventCallback | None = None,
+) -> list[ExportResult]:
+    """Download remote URLs (or read local files) and export them concurrently in order.
+
+    Used by the product publish workbench to produce the selected ~4 1:1 JPG detail images.
+    """
+    sources = [src.strip() for src in image_sources if src.strip()]
+    if not sources:
+        return []
+
+    target_dir = Path(out_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    total = len(sources)
+    done_count = 0
+    ordered_results: list[ExportResult | None] = [None] * total
+    worker_count = max(1, min(os.cpu_count() or 2, _MAX_WORKERS, total))
+    loop = asyncio.get_running_loop()
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+
+    async with make_client(max(1, concurrency)) as client:
+        with ProcessPoolExecutor(max_workers=worker_count, initializer=init_worker) as pool:
+
+            async def _one(idx: int, src: str) -> None:
+                nonlocal done_count
+                if cancel_event and cancel_event.is_set():
+                    return
+                out_path = target_dir / _format_filename(idx, total, options.fmt)
+                async with semaphore:
+                    if cancel_event and cancel_event.is_set():
+                        return
+                    try:
+                        if src.startswith(("http://", "https://")):
+                            raw = await fetch_image(client, src)
+                        else:
+                            raw = Path(src).read_bytes()
+                        if cancel_event and cancel_event.is_set():
+                            return
+                        res = await loop.run_in_executor(pool, export_image, raw, str(out_path), options)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        done_count += 1
+                        _emit(
+                            on_event,
+                            PipelineEvent(
+                                kind="image_error",
+                                index=idx,
+                                entry_total=total,
+                                done_count=done_count,
+                                total_count=total,
+                                url=src,
+                                path=str(out_path),
+                                message=str(exc) or type(exc).__name__,
+                            ),
+                        )
+                    else:
+                        ordered_results[idx - 1] = res
+                        done_count += 1
+                        _emit(
+                            on_event,
+                            PipelineEvent(
+                                kind="image_done",
+                                index=idx,
+                                entry_total=total,
+                                done_count=done_count,
+                                total_count=total,
+                                url=src,
+                                path=res.path,
+                                result=res,
+                            ),
+                        )
+
+            tasks = [asyncio.create_task(_one(idx, src)) for idx, src in enumerate(sources, start=1)]
+
+            async def _watch() -> None:
+                if cancel_event is None:
+                    return
+                while not cancel_event.is_set():
+                    await asyncio.sleep(0.1)
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+
+            watcher = asyncio.create_task(_watch()) if cancel_event is not None else None
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                if watcher is not None and not watcher.done():
+                    watcher.cancel()
+                    try:
+                        await watcher
+                    except asyncio.CancelledError:
+                        pass
+
+    return [res for res in ordered_results if res is not None]
 
 
 async def run_job(

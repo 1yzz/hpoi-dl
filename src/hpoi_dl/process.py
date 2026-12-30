@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import math
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -211,3 +213,37 @@ def export_image(data: bytes, out_path: str, options: ExportOptions) -> ExportRe
         within_limit=within_limit,
         shrunk=final.shape != rendered.shape,
     )
+
+
+def export_local_image(src_path: str | Path, out_path: str, options: ExportOptions) -> ExportResult:
+    """Convert a local image file (e.g. real product photo) with the same 1:1 JPG pipeline."""
+    raw = Path(src_path).read_bytes()
+    return export_image(raw, out_path, options)
+
+
+def make_thumbnail_bytes(data: bytes, max_side: int = 240) -> bytes:
+    """Generate a compact JPEG thumbnail for responsive GUI preview grids."""
+    image = decode(data)
+    h, w = image.shape[:2]
+    scale = min(1.0, max_side / max(w, h))
+    if scale < 1.0:
+        image = _resize(image, max(1, round(w * scale)), max(1, round(h * scale)))
+    return _encode(image, "jpg", 82)
+
+
+def prepare_vision_image_data_url(
+    image_path: str | Path,
+    *,
+    max_side: int = 1280,
+    quality: int = 85,
+) -> str:
+    """Read, EXIF-orient, resize, and encode a local photo as a JPEG data URL for Vision APIs."""
+    raw = Path(image_path).read_bytes()
+    image = decode(raw)
+    h, w = image.shape[:2]
+    if max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        image = _resize(image, max(1, round(w * scale)), max(1, round(h * scale)))
+    encoded = _encode(image, "jpg", quality)
+    b64 = base64.b64encode(encoded).decode("ascii")
+    return f"data:image/jpeg;base64,{b64}"

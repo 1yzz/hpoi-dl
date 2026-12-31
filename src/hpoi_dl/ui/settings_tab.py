@@ -12,10 +12,10 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from hpoi_dl.process import ExportOptions
 from hpoi_dl.secrets import protect_secret, unprotect_secret
-from hpoi_dl.ui import default_output_dir, make_card, select_combo_data
+from hpoi_dl.ui import default_output_dir, field_label, fit_combo, make_card, select_combo_data, wrapping_label
 from hpoi_dl.vision import VISION_PROVIDER_PRESETS, VisionConfig, VisionError, test_vision_connection
 
 _MODE_ITEMS: list[tuple[str, str]] = [
@@ -65,19 +65,27 @@ class SettingsTab(QWidget):
         self.load_settings()
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(4, 8, 4, 4)
+        outer.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(0, 0, 8, 0)
         layout.setSpacing(12)
+        scroll.setWidget(container)
+        outer.addWidget(scroll)
 
         # Card 1: Recognition API configuration
         vcard, vouter, _ = make_card("实拍商品图识别设置（支持 DeepSeek + 本地离线 OCR 或云端视觉 API）")
-        hint = QLabel(
+        hint = wrapping_label(
             "只有 DeepSeek API Key 时，直接选默认预设「DeepSeek + 本地离线 OCR」即可：客户端先在本地纯 CPU 秒级提取包装盒文字，"
             "再由 DeepSeek 精准推理万代/暗源型号与 Hpoi 搜索词。如需直接看无盒裸手办，也可切换「智谱 GLM-4V-Flash（免费）」等云端视觉预设。"
             "API Key 在 Windows 上通过系统 DPAPI 加密存储在本地。"
         )
-        hint.setObjectName("hint")
-        hint.setWordWrap(True)
         vouter.addWidget(hint)
 
         grid = QGridLayout()
@@ -85,30 +93,32 @@ class SettingsTab(QWidget):
         grid.setVerticalSpacing(10)
         grid.setColumnStretch(1, 1)
 
-        grid.addWidget(QLabel("服务预设"), 0, 0)
+        grid.addWidget(field_label("服务预设"), 0, 0)
         self._provider_combo = QComboBox()
         for key, meta in VISION_PROVIDER_PRESETS.items():
             self._provider_combo.addItem(meta["label"], key)
+        fit_combo(self._provider_combo, 24)
         self._provider_combo.currentIndexChanged.connect(self._on_provider_changed)
         grid.addWidget(self._provider_combo, 0, 1)
 
-        grid.addWidget(QLabel("识别模式"), 1, 0)
+        grid.addWidget(field_label("识别模式"), 1, 0)
         self._mode_combo = QComboBox()
         for label, val in _MODE_ITEMS:
             self._mode_combo.addItem(label, val)
+        fit_combo(self._mode_combo, 24)
         grid.addWidget(self._mode_combo, 1, 1)
 
-        grid.addWidget(QLabel("Base URL"), 2, 0)
+        grid.addWidget(field_label("Base URL"), 2, 0)
         self._base_url_edit = QLineEdit()
         self._base_url_edit.setPlaceholderText("例如：https://api.deepseek.com/v1")
         grid.addWidget(self._base_url_edit, 2, 1)
 
-        grid.addWidget(QLabel("模型名称"), 3, 0)
+        grid.addWidget(field_label("模型名称"), 3, 0)
         self._model_edit = QLineEdit()
         self._model_edit.setPlaceholderText("例如：deepseek-chat / glm-4v-flash / qwen-vl-max-latest")
         grid.addWidget(self._model_edit, 3, 1)
 
-        grid.addWidget(QLabel("API Key"), 4, 0)
+        grid.addWidget(field_label("API Key"), 4, 0)
         key_row = QHBoxLayout()
         key_row.setContentsMargins(0, 0, 0, 0)
         key_row.setSpacing(8)
@@ -134,8 +144,7 @@ class SettingsTab(QWidget):
         self._test_btn.clicked.connect(self._on_test_clicked)
         btn_row.addWidget(self._test_btn)
 
-        self._test_status = QLabel("")
-        self._test_status.setObjectName("hint")
+        self._test_status = wrapping_label("")
         btn_row.addWidget(self._test_status, stretch=1)
         vouter.addLayout(btn_row)
 
@@ -149,14 +158,14 @@ class SettingsTab(QWidget):
         egrid.setColumnStretch(1, 1)
         egrid.setColumnStretch(3, 1)
 
-        egrid.addWidget(QLabel("默认详情图张数"), 0, 0)
+        egrid.addWidget(field_label("默认详情图张数"), 0, 0)
         self._count_spin = QSpinBox()
         self._count_spin.setRange(1, 20)
         self._count_spin.setValue(4)
         self._count_spin.setSuffix(" 张")
         egrid.addWidget(self._count_spin, 0, 1)
 
-        egrid.addWidget(QLabel("输出短边像素"), 0, 2)
+        egrid.addWidget(field_label("输出短边像素"), 0, 2)
         self._side_spin = QSpinBox()
         self._side_spin.setRange(480, 4096)
         self._side_spin.setSingleStep(100)
@@ -164,13 +173,14 @@ class SettingsTab(QWidget):
         self._side_spin.setSuffix(" px")
         egrid.addWidget(self._side_spin, 0, 3)
 
-        egrid.addWidget(QLabel("1:1 留白填充"), 1, 0)
+        egrid.addWidget(field_label("1:1 留白填充"), 1, 0)
         self._fill_combo = QComboBox()
         self._fill_combo.addItem("纯白背景（推荐电商）", "white")
         self._fill_combo.addItem("模糊背景", "blur")
+        fit_combo(self._fill_combo, 12)
         egrid.addWidget(self._fill_combo, 1, 1)
 
-        egrid.addWidget(QLabel("单图体积上限"), 1, 2)
+        egrid.addWidget(field_label("单图体积上限"), 1, 2)
         self._max_mb_spin = QDoubleSpinBox()
         self._max_mb_spin.setRange(0.5, 20.0)
         self._max_mb_spin.setDecimals(1)
@@ -179,7 +189,7 @@ class SettingsTab(QWidget):
         self._max_mb_spin.setSuffix(" MB")
         egrid.addWidget(self._max_mb_spin, 1, 3)
 
-        egrid.addWidget(QLabel("默认保存目录"), 2, 0)
+        egrid.addWidget(field_label("默认保存目录"), 2, 0)
         dir_row = QHBoxLayout()
         dir_row.setContentsMargins(0, 0, 0, 0)
         dir_row.setSpacing(8)

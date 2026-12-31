@@ -36,7 +36,7 @@ from hpoi_dl.pdd_browser import (
     save_profile_meta,
     start_qr_login,
 )
-from hpoi_dl.ui import make_card, select_combo_data
+from hpoi_dl.ui import expand_checkbox, field_label, fit_combo, make_card, select_combo_data, wrapping_label
 
 _CHANNEL_ITEMS: list[tuple[str, str]] = [
     ("自动优先本机 Edge / Chrome（推荐）", "auto"),
@@ -121,17 +121,15 @@ class PddSessionTab(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(4, 8, 4, 4)
         layout.setSpacing(12)
 
         # Card 1: Profile & Engine
         pcard, pouter, _ = make_card("拼多多商家平台持久化会话（mms.pinduoduo.com）")
-        desc = QLabel(
+        desc = wrapping_label(
             "每个店铺使用独立的本机浏览器持久化 Profile 目录（保留完整 Cookie、LocalStorage、IndexedDB 与设备指纹），"
             "扫码登录一次后重启客户端即可自动复用，比单独导出 Cookie 文件更稳定。"
         )
-        desc.setObjectName("hint")
-        desc.setWordWrap(True)
         pouter.addWidget(desc)
 
         grid = QGridLayout()
@@ -139,11 +137,12 @@ class PddSessionTab(QWidget):
         grid.setVerticalSpacing(10)
         grid.setColumnStretch(1, 1)
 
-        grid.addWidget(QLabel("当前店铺 Profile"), 0, 0)
+        grid.addWidget(field_label("当前店铺 Profile"), 0, 0)
         prof_row = QHBoxLayout()
         prof_row.setContentsMargins(0, 0, 0, 0)
         prof_row.setSpacing(8)
         self._profile_combo = QComboBox()
+        fit_combo(self._profile_combo, 18)
         self._profile_combo.currentIndexChanged.connect(self._on_profile_changed)
         prof_row.addWidget(self._profile_combo, stretch=1)
 
@@ -157,28 +156,29 @@ class PddSessionTab(QWidget):
         prof_row.addWidget(self._reset_btn)
         grid.addLayout(prof_row, 0, 1)
 
-        grid.addWidget(QLabel("浏览器引擎"), 1, 0)
-        eng_row = QHBoxLayout()
-        eng_row.setContentsMargins(0, 0, 0, 0)
-        eng_row.setSpacing(12)
+        grid.addWidget(field_label("浏览器引擎"), 1, 0)
+        eng_col = QVBoxLayout()
+        eng_col.setContentsMargins(0, 0, 0, 0)
+        eng_col.setSpacing(8)
         self._channel_combo = QComboBox()
         for label, val in _CHANNEL_ITEMS:
             self._channel_combo.addItem(label, val)
+        fit_combo(self._channel_combo, 22)
         self._channel_combo.currentIndexChanged.connect(self._on_channel_changed)
-        eng_row.addWidget(self._channel_combo, stretch=1)
+        eng_col.addWidget(self._channel_combo)
 
-        self._show_browser_check = QCheckBox("扫码时显示浏览器窗口（遇滑块/短信验证时勾选）")
-        eng_row.addWidget(self._show_browser_check)
-        grid.addLayout(eng_row, 1, 1)
+        self._show_browser_check = expand_checkbox(
+            QCheckBox("扫码时显示浏览器窗口（遇滑块/短信验证时勾选）")
+        )
+        eng_col.addWidget(self._show_browser_check)
+        grid.addLayout(eng_col, 1, 1)
 
-        grid.addWidget(QLabel("会话状态"), 2, 0)
-        self._status_badge = QLabel("未检测")
-        self._status_badge.setObjectName("hint")
+        grid.addWidget(field_label("会话状态"), 2, 0)
+        self._status_badge = wrapping_label("未检测")
         grid.addWidget(self._status_badge, 2, 1)
 
-        grid.addWidget(QLabel("本地存储目录"), 3, 0)
-        self._dir_label = QLabel("")
-        self._dir_label.setObjectName("hint")
+        grid.addWidget(field_label("本地存储目录"), 3, 0)
+        self._dir_label = wrapping_label("")
         self._dir_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         grid.addWidget(self._dir_label, 3, 1)
 
@@ -194,18 +194,22 @@ class PddSessionTab(QWidget):
         self._check_btn = QPushButton("检测登录状态")
         self._check_btn.clicked.connect(self._on_check_status)
         action_row.addWidget(self._check_btn)
+        action_row.addStretch()
+        pouter.addLayout(action_row)
 
+        action_row2 = QHBoxLayout()
+        action_row2.setSpacing(10)
         self._open_mms_btn = QPushButton("打开商家后台（复用会话）")
         self._open_mms_btn.clicked.connect(self._on_open_workbench)
-        action_row.addWidget(self._open_mms_btn)
+        action_row2.addWidget(self._open_mms_btn)
 
         self._stop_btn = QPushButton("停止")
         self._stop_btn.setObjectName("dangerBtn")
         self._stop_btn.setEnabled(False)
         self._stop_btn.clicked.connect(self._on_stop)
-        action_row.addWidget(self._stop_btn)
-        action_row.addStretch()
-        pouter.addLayout(action_row)
+        action_row2.addWidget(self._stop_btn)
+        action_row2.addStretch()
+        pouter.addLayout(action_row2)
 
         layout.addWidget(pcard)
 
@@ -216,13 +220,14 @@ class PddSessionTab(QWidget):
         qcard, qouter, _ = make_card("扫码登录二维码")
         self._qr_label = QLabel("点击「获取扫码登录二维码」\n后将在此处实时显示拼多多登录码")
         self._qr_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._qr_label.setFixedSize(260, 260)
+        self._qr_label.setMinimumSize(220, 220)
+        self._qr_label.setMaximumSize(280, 280)
+        self._qr_label.setWordWrap(True)
         self._qr_label.setStyleSheet(
-            "background-color: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; color: #64748b; padding: 12px;"
+            "background-color: #f8fafc; border: 1px dashed #94a3b8; border-radius: 10px; color: #64748b; padding: 12px;"
         )
         qouter.addWidget(self._qr_label, alignment=Qt.AlignmentFlag.AlignCenter)
-        self._qr_hint = QLabel("支持拼多多商家版 App / 微信扫码")
-        self._qr_hint.setObjectName("hint")
+        self._qr_hint = wrapping_label("支持拼多多商家版 App / 微信扫码")
         self._qr_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         qouter.addWidget(self._qr_hint)
         bottom_row.addWidget(qcard)

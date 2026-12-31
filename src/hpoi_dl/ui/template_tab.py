@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
-    QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
@@ -29,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from hpoi_dl.templates import AVAILABLE_PLACEHOLDERS, PublishTemplate, TemplateStore
-from hpoi_dl.ui import make_card
+from hpoi_dl.ui import field_label, fit_combo, make_card, wrapping_label
 
 
 class TemplateTab(QWidget):
@@ -48,10 +47,12 @@ class TemplateTab(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
-        layout.setSpacing(10)
+        layout.setContentsMargins(4, 8, 4, 4)
+        layout.setSpacing(12)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(10)
         layout.addWidget(splitter, stretch=1)
 
         # Left card: Template list
@@ -105,71 +106,81 @@ class TemplateTab(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("模板名称"), 0, 0)
+        grid.addWidget(field_label("模板名称"), 0, 0)
         self._name_edit = QLineEdit()
         grid.addWidget(self._name_edit, 0, 1)
 
-        grid.addWidget(QLabel("适用品牌"), 0, 2)
+        grid.addWidget(field_label("适用品牌"), 0, 2)
         self._brand_combo = QComboBox()
         self._brand_combo.setEditable(True)
         self._brand_combo.addItems(["", "万代", "暗源"])
+        fit_combo(self._brand_combo, 8)
         grid.addWidget(self._brand_combo, 0, 3)
 
-        grid.addWidget(QLabel("拼多多类目路径"), 1, 0)
+        grid.addWidget(field_label("拼多多类目路径"), 1, 0)
         self._category_edit = QLineEdit()
         self._category_edit.setPlaceholderText("用 > 分隔，如：玩具乐器 > 模型 > 高达模型")
         grid.addWidget(self._category_edit, 1, 1, 1, 3)
 
-        grid.addWidget(QLabel("商品标题模板"), 2, 0)
+        grid.addWidget(field_label("商品标题模板"), 2, 0)
         self._title_edit = QLineEdit()
         self._title_edit.setPlaceholderText("支持占位符，如：正版{brand} {grade_or_scale} {cn_name} {model_code}")
         grid.addWidget(self._title_edit, 2, 1, 1, 3)
 
         # Placeholder quick-insert bar
-        grid.addWidget(QLabel("快捷占位符"), 3, 0)
-        ph_wrap = QHBoxLayout()
+        grid.addWidget(field_label("快捷占位符"), 3, 0)
+        ph_wrap = QVBoxLayout()
         ph_wrap.setContentsMargins(0, 0, 0, 0)
         ph_wrap.setSpacing(4)
-        for token, tip in AVAILABLE_PLACEHOLDERS[:7]:
+        ph_row1 = QHBoxLayout()
+        ph_row1.setContentsMargins(0, 0, 0, 0)
+        ph_row1.setSpacing(4)
+        ph_row2 = QHBoxLayout()
+        ph_row2.setContentsMargins(0, 0, 0, 0)
+        ph_row2.setSpacing(4)
+        for idx, (token, tip) in enumerate(AVAILABLE_PLACEHOLDERS[:7]):
             btn = QPushButton(token)
             btn.setObjectName("linkBtn")
             btn.setToolTip(f"点击插入到标题模板：{tip}")
             btn.clicked.connect(lambda _=False, t=token: self._title_edit.insert(t))
-            ph_wrap.addWidget(btn)
-        ph_wrap.addStretch()
+            (ph_row1 if idx < 4 else ph_row2).addWidget(btn)
+        ph_row1.addStretch()
+        ph_row2.addStretch()
+        ph_wrap.addLayout(ph_row1)
+        ph_wrap.addLayout(ph_row2)
         grid.addLayout(ph_wrap, 3, 1, 1, 3)
 
-        grid.addWidget(QLabel("拼单价 (元)"), 4, 0)
+        grid.addWidget(field_label("拼单价 (元)"), 4, 0)
         self._group_price_edit = QLineEdit()
         grid.addWidget(self._group_price_edit, 4, 1)
 
-        grid.addWidget(QLabel("单买价 (元)"), 4, 2)
+        grid.addWidget(field_label("单买价 (元)"), 4, 2)
         self._single_price_edit = QLineEdit()
         grid.addWidget(self._single_price_edit, 4, 3)
 
-        grid.addWidget(QLabel("市场参考价"), 5, 0)
+        grid.addWidget(field_label("市场参考价"), 5, 0)
         self._market_price_edit = QLineEdit()
         grid.addWidget(self._market_price_edit, 5, 1)
 
-        grid.addWidget(QLabel("默认库存"), 5, 2)
+        grid.addWidget(field_label("默认库存"), 5, 2)
         self._stock_spin = QSpinBox()
         self._stock_spin.setRange(0, 999999)
         self._stock_spin.setValue(10)
         grid.addWidget(self._stock_spin, 5, 3)
 
-        grid.addWidget(QLabel("SKU 规格名"), 6, 0)
+        grid.addWidget(field_label("SKU 规格名"), 6, 0)
         self._sku_name_edit = QLineEdit()
         grid.addWidget(self._sku_name_edit, 6, 1)
 
-        grid.addWidget(QLabel("SKU 规格值模板"), 6, 2)
+        grid.addWidget(field_label("SKU 规格值模板"), 6, 2)
         self._sku_val_edit = QLineEdit()
         grid.addWidget(self._sku_val_edit, 6, 3)
 
-        grid.addWidget(QLabel("运费模板名称"), 7, 0)
+        grid.addWidget(field_label("运费模板名称"), 7, 0)
         self._shipping_edit = QLineEdit()
         grid.addWidget(self._shipping_edit, 7, 1)
 
-        grid.addWidget(QLabel("承诺发货时效"), 7, 2)
+        grid.addWidget(field_label("承诺发货时效"), 7, 2)
         self._ship_hours_spin = QSpinBox()
         self._ship_hours_spin.setRange(12, 720)
         self._ship_hours_spin.setSingleStep(12)
@@ -177,37 +188,43 @@ class TemplateTab(QWidget):
         self._ship_hours_spin.setSuffix(" 小时")
         grid.addWidget(self._ship_hours_spin, 7, 3)
 
-        grid.addWidget(QLabel("默认详情图张数"), 8, 0)
+        grid.addWidget(field_label("默认详情图张数"), 8, 0)
         self._detail_count_spin = QSpinBox()
         self._detail_count_spin.setRange(1, 20)
         self._detail_count_spin.setValue(4)
         self._detail_count_spin.setSuffix(" 张")
         grid.addWidget(self._detail_count_spin, 8, 1)
 
-        grid.addWidget(QLabel("商品类型"), 8, 2)
+        grid.addWidget(field_label("商品类型"), 8, 2)
         self._goods_type_combo = QComboBox()
         self._goods_type_combo.addItems(["普通商品", "预售商品"])
+        fit_combo(self._goods_type_combo, 8)
         grid.addWidget(self._goods_type_combo, 8, 3)
 
         elayout.addLayout(grid)
 
         flags_row = QHBoxLayout()
+        flags_row.setSpacing(16)
         self._seven_day_check = QCheckBox("支持 7 天无理由退换")
         self._fake_ten_check = QCheckBox("支持假一赔十")
-        self._second_hand_check = QCheckBox("二手商品")
-        self._real_cover_check = QCheckBox("将实拍图作为首张主图")
         flags_row.addWidget(self._seven_day_check)
         flags_row.addWidget(self._fake_ten_check)
-        flags_row.addWidget(self._second_hand_check)
-        flags_row.addWidget(self._real_cover_check)
         flags_row.addStretch()
         elayout.addLayout(flags_row)
 
+        flags_row2 = QHBoxLayout()
+        flags_row2.setSpacing(16)
+        self._second_hand_check = QCheckBox("二手商品")
+        self._real_cover_check = QCheckBox("将实拍图作为首张主图")
+        flags_row2.addWidget(self._second_hand_check)
+        flags_row2.addWidget(self._real_cover_check)
+        flags_row2.addStretch()
+        elayout.addLayout(flags_row2)
+
         # Attributes table
         attr_header = QHBoxLayout()
-        attr_title = QLabel("拼多多商品属性键值对（值支持 {brand} / {model_code} / {scale} / {material} 等占位符）")
-        attr_title.setObjectName("hint")
-        attr_header.addWidget(attr_title)
+        attr_title = wrapping_label("拼多多商品属性键值对（值支持 {brand} / {model_code} / {scale} / {material} 等占位符）")
+        attr_header.addWidget(attr_title, stretch=1)
         attr_header.addStretch()
         add_attr_btn = QPushButton("添加属性")
         add_attr_btn.setObjectName("linkBtn")
@@ -226,16 +243,14 @@ class TemplateTab(QWidget):
         self._attr_table.setMinimumHeight(140)
         elayout.addWidget(self._attr_table)
 
-        desc_label = QLabel("商品详情描述模板（所有占位符均可用）")
-        desc_label.setObjectName("hint")
+        desc_label = wrapping_label("商品详情描述模板（所有占位符均可用）")
         elayout.addWidget(desc_label)
 
         self._desc_edit = QPlainTextEdit()
         self._desc_edit.setMinimumHeight(110)
         elayout.addWidget(self._desc_edit)
 
-        notes_label = QLabel("模板备注")
-        notes_label.setObjectName("hint")
+        notes_label = wrapping_label("模板备注")
         elayout.addWidget(notes_label)
         self._notes_edit = QLineEdit()
         elayout.addWidget(self._notes_edit)
@@ -243,7 +258,9 @@ class TemplateTab(QWidget):
         scroll.setWidget(editor)
         router.addWidget(scroll, stretch=1)
         splitter.addWidget(rcard)
-        splitter.setSizes([250, 620])
+        lcard.setMinimumWidth(220)
+        rcard.setMinimumWidth(420)
+        splitter.setSizes([280, 760])
 
     def reload_templates(self, select_id: str | None = None) -> None:
         self._templates = self._store.load_all()

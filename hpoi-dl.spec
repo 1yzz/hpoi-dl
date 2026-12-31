@@ -21,6 +21,7 @@ hiddenimports = [
     "hpoi_dl.templates",
     "hpoi_dl.pdd_browser",
     "hpoi_dl.ui",
+    "hpoi_dl.ui.theme",
     "hpoi_dl.ui.publish_tab",
     "hpoi_dl.ui.template_tab",
     "hpoi_dl.ui.pdd_tab",

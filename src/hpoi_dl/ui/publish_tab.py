@@ -8,11 +8,23 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QThread, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QDragEnterEvent, QDropEvent, QIcon, QPixmap, QTextCursor
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDropEvent,
+    QIcon,
+    QKeyEvent,
+    QPainter,
+    QPixmap,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QDialog,
     QFileDialog,
     QGridLayout,
     QHBoxLayout,
@@ -20,6 +32,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QProgressBar,
@@ -58,6 +71,7 @@ class _PhotoDropList(QListWidget):
     """Horizontal thumbnail strip accepting drag-and-drop real product photos."""
 
     files_dropped = Signal(list)
+    delete_requested = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -65,11 +79,29 @@ class _PhotoDropList(QListWidget):
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setFlow(QListWidget.Flow.LeftToRight)
         self.setWrapping(False)
-        self.setIconSize(QSize(78, 78))
-        self.setGridSize(QSize(94, 102))
-        self.setFixedHeight(114)
+        self.setIconSize(QSize(68, 68))
+        self.setGridSize(QSize(84, 88))
+        self.setFixedHeight(96)
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setMovement(QListWidget.Movement.Static)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.currentRow() >= 0:
+            self.delete_requested.emit(self.currentRow())
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if self.count() == 0:
+            painter = QPainter(self.viewport())
+            painter.setPen(QColor("#94a3b8"))
+            painter.drawText(
+                self.viewport().rect().adjusted(12, 8, -12, -8),
+                Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                "拖入 1–4 张实拍图，或点右上角「选择实拍图」（直接粘链接 / 输关键词时可留空）",
+            )
+            painter.end()
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         if event.mimeData().hasUrls():
@@ -353,6 +385,226 @@ class _PddPublishWorker(QThread):
             self.event_emitted.emit(PddEvent(kind="error", message=f"发布异常（{type(exc).__name__}: {exc}）"))
 
 
+class _FullImageWorker(QThread):
+    """Fetch a single full-resolution remote image for the preview lightbox."""
+
+    loaded = Signal(str, bytes)
+    failed = Signal(str, str)
+
+    def __init__(self, url: str) -> None:
+        super().__init__()
+        self._url = url
+
+    def run(self) -> None:
+        async def _task() -> bytes:
+            async with make_client(2) as client:
+                return await fetch_image(client, self._url)
+
+        try:
+            raw = asyncio.run(_task())
+        except Exception as exc:  # noqa: BLE001
+            self.failed.emit(self._url, str(exc) or type(exc).__name__)
+        else:
+            self.loaded.emit(self._url, raw)
+
+
+class _ImagePreviewDialog(QDialog):
+    """Resizable lightbox for inspecting official gallery images or local real photos."""
+
+    toggle_checked_requested = Signal(int)
+    move_to_first_requested = Signal(int)
+
+    def __init__(
+        self,
+        items: list[tuple[str, str, bool]],
+        start_index: int,
+        thumb_cache: dict[str, bytes],
+        full_cache: dict[str, bytes],
+        *,
+        is_gallery: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._items = items  # list of (source_or_url, label, is_checked)
+        self._index = max(0, min(start_index, len(items) - 1))
+        self._thumb_cache = thumb_cache
+        self._full_cache = full_cache
+        self._is_gallery = is_gallery
+        self._current_pixmap: QPixmap | None = None
+        self._worker: _FullImageWorker | None = None
+
+        self.setWindowTitle("查看大图")
+        self.resize(820, 720)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        self._info_label = QLabel("")
+        self._info_label.setObjectName("hint")
+        layout.addWidget(self._info_label)
+
+        self._img_label = QLabel("正在加载原图...")
+        self._img_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._img_label.setMinimumSize(420, 420)
+        self._img_label.setStyleSheet(
+            "background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px;"
+        )
+        layout.addWidget(self._img_label, stretch=1)
+
+        ctrl = QHBoxLayout()
+        ctrl.setSpacing(8)
+        self._prev_btn = QPushButton("← 上一张")
+        self._prev_btn.clicked.connect(self._on_prev)
+        ctrl.addWidget(self._prev_btn)
+
+        self._next_btn = QPushButton("下一张 →")
+        self._next_btn.clicked.connect(self._on_next)
+        ctrl.addWidget(self._next_btn)
+
+        ctrl.addStretch()
+
+        if is_gallery:
+            self._check_btn = QPushButton("勾选此图")
+            self._check_btn.clicked.connect(self._on_toggle_check)
+            ctrl.addWidget(self._check_btn)
+
+            self._cover_btn = QPushButton("设为首图（移至第 1 位）")
+            self._cover_btn.setObjectName("primaryBtn")
+            self._cover_btn.clicked.connect(self._on_make_cover)
+            ctrl.addWidget(self._cover_btn)
+        else:
+            self._check_btn = None
+            self._cover_btn = None
+
+        close_btn = QPushButton("关闭")
+        close_btn.clicked.connect(self.accept)
+        ctrl.addWidget(close_btn)
+        layout.addLayout(ctrl)
+
+        self._show_current()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._render_pixmap()
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() == Qt.Key.Key_Left:
+            self._on_prev()
+            return
+        if event.key() == Qt.Key.Key_Right:
+            self._on_next()
+            return
+        super().keyPressEvent(event)
+
+    def _render_pixmap(self) -> None:
+        if self._current_pixmap is None or self._current_pixmap.isNull():
+            return
+        target = self._img_label.size() - QSize(16, 16)
+        if target.width() <= 0 or target.height() <= 0:
+            return
+        scaled = self._current_pixmap.scaled(
+            target,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self._img_label.setPixmap(scaled)
+
+    def _show_current(self) -> None:
+        src, label, checked = self._items[self._index]
+        self.setWindowTitle(f"查看大图 - {label} ({self._index + 1}/{len(self._items)})")
+        self._prev_btn.setEnabled(self._index > 0)
+        self._next_btn.setEnabled(self._index < len(self._items) - 1)
+        if self._check_btn is not None:
+            self._check_btn.setText("取消勾选" if checked else "勾选此图")
+        if self._cover_btn is not None:
+            self._cover_btn.setEnabled(self._index > 0)
+
+        if not src.startswith(("http://", "https://")):
+            pix = QPixmap(src)
+            if not pix.isNull():
+                self._current_pixmap = pix
+                self._info_label.setText(f"{label} · {pix.width()}×{pix.height()} · {src}")
+                self._render_pixmap()
+            else:
+                self._current_pixmap = None
+                self._img_label.setPixmap(QPixmap())
+                self._img_label.setText("无法读取本地图片")
+            return
+
+        cached_full = self._full_cache.get(src)
+        if cached_full:
+            pix = QPixmap()
+            if pix.loadFromData(cached_full):
+                self._current_pixmap = pix
+                self._info_label.setText(f"{label} · {pix.width()}×{pix.height()} · 高清原图")
+                self._render_pixmap()
+                return
+
+        # Show thumbnail immediately while fetching full-resolution image in background.
+        thumb = self._thumb_cache.get(src)
+        if thumb:
+            pix = QPixmap()
+            if pix.loadFromData(thumb):
+                self._current_pixmap = pix
+                self._render_pixmap()
+        else:
+            self._current_pixmap = None
+            self._img_label.setPixmap(QPixmap())
+            self._img_label.setText("正在加载高清原图...")
+        self._info_label.setText(f"{label} · 正在加载高清原图...")
+
+        worker = _FullImageWorker(src)
+        worker.loaded.connect(self._on_full_loaded)
+        worker.failed.connect(self._on_full_failed)
+        worker.finished.connect(worker.deleteLater)
+        self._worker = worker
+        worker.start()
+
+    def _on_full_loaded(self, url: str, data: bytes) -> None:
+        self._full_cache[url] = data
+        cur_src, label, _ = self._items[self._index]
+        if url != cur_src:
+            return
+        pix = QPixmap()
+        if pix.loadFromData(data):
+            self._current_pixmap = pix
+            self._info_label.setText(f"{label} · {pix.width()}×{pix.height()} · 高清原图")
+            self._render_pixmap()
+
+    def _on_full_failed(self, url: str, msg: str) -> None:
+        cur_src, label, _ = self._items[self._index]
+        if url != cur_src:
+            return
+        self._info_label.setText(f"{label} · 原图加载失败（{msg}），当前显示缩略图")
+
+    def _on_prev(self) -> None:
+        if self._index > 0:
+            self._index -= 1
+            self._show_current()
+
+    def _on_next(self) -> None:
+        if self._index < len(self._items) - 1:
+            self._index += 1
+            self._show_current()
+
+    def _on_toggle_check(self) -> None:
+        src, label, checked = self._items[self._index]
+        self._items[self._index] = (src, label, not checked)
+        self.toggle_checked_requested.emit(self._index)
+        if self._check_btn is not None:
+            self._check_btn.setText("取消勾选" if not checked else "勾选此图")
+
+    def _on_make_cover(self) -> None:
+        if self._index <= 0:
+            return
+        item = self._items.pop(self._index)
+        self._items.insert(0, item)
+        self.move_to_first_requested.emit(self._index)
+        self._index = 0
+        self._show_current()
+
+
 class PublishWorkbenchTab(QWidget):
     """Flagship tab uniting real-photo recognition, 4x 1:1 JPG download, template filling, and PDD publishing."""
 
@@ -382,6 +634,7 @@ class PublishWorkbenchTab(QWidget):
         self._gallery_req_id: int = 0
         self._page_cache: dict[int, HobbyPage] = {}
         self._thumb_cache: dict[str, bytes] = {}
+        self._full_img_cache: dict[str, bytes] = {}
         self._auto_filled_cn_name: str = ""
         self._joytoy_candidate: SearchCandidate | None = None
         self._attach_official_candidate = False
@@ -427,38 +680,40 @@ class PublishWorkbenchTab(QWidget):
 
         self._photo_list = _PhotoDropList()
         self._photo_list.files_dropped.connect(self._add_photo_paths)
+        self._photo_list.delete_requested.connect(self._remove_real_photo_at)
+        self._photo_list.itemDoubleClicked.connect(self._on_photo_double_clicked)
+        self._photo_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._photo_list.customContextMenuRequested.connect(self._on_photo_context_menu)
         s1_outer.addWidget(self._photo_list)
 
-        hint_row = QHBoxLayout()
-        self._extra_hint_edit = QLineEdit()
-        self._extra_hint_edit.setPlaceholderText("可选补充线索（如：MG / 1/18 极限战士 / 全新未拆），支持直接拖入实拍图")
-        hint_row.addWidget(self._extra_hint_edit, stretch=1)
-
-        self._recognize_btn = QPushButton("AI 识别并检索官图")
-        self._recognize_btn.setObjectName("primaryBtn")
-        self._recognize_btn.clicked.connect(self._on_recognize)
-        hint_row.addWidget(self._recognize_btn)
-        s1_outer.addLayout(hint_row)
-
-        self._joytoy_url_edit = QLineEdit()
-        self._joytoy_url_edit.setPlaceholderText(
-            "粘贴 joytoy.com 商品链接，或 Hpoi 词条页（hpoi.net / hpoi.com/hobby/编号）"
+        input_row = QHBoxLayout()
+        input_row.setContentsMargins(0, 0, 0, 0)
+        input_row.setSpacing(8)
+        self._smart_input_edit = QLineEdit()
+        self._smart_input_edit.setClearButtonEnabled(True)
+        self._smart_input_edit.setPlaceholderText(
+            "粘贴 joytoy / hpoi 链接、输入搜索词，或填实拍图补充线索"
         )
-        self._joytoy_url_edit.returnPressed.connect(self._on_parse_link)
-        s1_outer.addWidget(self._joytoy_url_edit)
+        self._smart_input_edit.returnPressed.connect(self._on_smart_submit)
+        self._smart_input_edit.textChanged.connect(self._update_smart_action_label)
+        input_row.addWidget(self._smart_input_edit, stretch=1)
 
-        url_row = QHBoxLayout()
-        url_row.setContentsMargins(0, 0, 0, 0)
-        url_row.setSpacing(8)
-        url_row.addStretch()
+        # Keep backward-compatible attribute aliases for internal callers and tests.
+        self._extra_hint_edit = self._smart_input_edit
+        self._joytoy_url_edit = self._smart_input_edit
+
         paste_url_btn = QPushButton("粘贴")
         paste_url_btn.clicked.connect(self._on_paste_joytoy_url)
-        url_row.addWidget(paste_url_btn)
-        self._joytoy_btn = QPushButton("解析链接")
-        self._joytoy_btn.setObjectName("primaryBtn")
-        self._joytoy_btn.clicked.connect(self._on_parse_link)
-        url_row.addWidget(self._joytoy_btn)
-        s1_outer.addLayout(url_row)
+        input_row.addWidget(paste_url_btn)
+
+        self._smart_action_btn = QPushButton("识别 / 解析")
+        self._smart_action_btn.setObjectName("primaryBtn")
+        self._smart_action_btn.clicked.connect(self._on_smart_submit)
+        input_row.addWidget(self._smart_action_btn)
+
+        self._recognize_btn = self._smart_action_btn
+        self._joytoy_btn = self._smart_action_btn
+        s1_outer.addLayout(input_row)
 
         # Editable recognized fields
         rgrid = QGridLayout()
@@ -496,9 +751,8 @@ class PublishWorkbenchTab(QWidget):
 
         rgrid.addWidget(field_label("Hpoi 搜索词"), 3, 0)
         self._search_kw_edit = QLineEdit()
-        self._search_kw_edit.setPlaceholderText(
-            "Hpoi 关键词，或粘贴 joytoy.com / hpoi.net / hpoi.com 商品链接"
-        )
+        self._search_kw_edit.setPlaceholderText("识别后自动生成，可微调后按回车或点击检索")
+        self._search_kw_edit.returnPressed.connect(self._on_manual_search)
         rgrid.addWidget(self._search_kw_edit, 3, 1, 1, 3)
 
         search_btn_row = QHBoxLayout()
@@ -514,8 +768,14 @@ class PublishWorkbenchTab(QWidget):
 
         # Step 2: Hpoi candidate & 4x 1:1 JPG selector
         s2_card, s2_outer, s2_header = make_card("步骤 2 · 官图词条匹配与 1:1 JPG 详情图挑选")
-        self._gallery_hint = wrapping_label("默认自动勾选前 4 张官图")
+        self._gallery_hint = wrapping_label("双击查看大图 · 拖拽调整顺序（第 1 张为首图）")
         s2_header.addWidget(self._gallery_hint)
+
+        self._show_all_btn = QPushButton("展开全部")
+        self._show_all_btn.setObjectName("linkBtn")
+        self._show_all_btn.setVisible(False)
+        self._show_all_btn.clicked.connect(self._on_show_all_gallery)
+        s2_header.addWidget(self._show_all_btn)
 
         self._candidate_list = QListWidget()
         self._candidate_list.setMaximumHeight(120)
@@ -528,9 +788,15 @@ class PublishWorkbenchTab(QWidget):
         self._gallery_list.setIconSize(QSize(96, 96))
         self._gallery_list.setGridSize(QSize(118, 130))
         self._gallery_list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self._gallery_list.setMovement(QListWidget.Movement.Static)
+        self._gallery_list.setMovement(QListWidget.Movement.Snap)
+        self._gallery_list.setDragDropMode(QListWidget.DragDropMode.InternalMove)
+        self._gallery_list.setDefaultDropAction(Qt.DropAction.MoveAction)
         self._gallery_list.setMinimumHeight(210)
         self._gallery_list.itemChanged.connect(self._on_gallery_item_changed)
+        self._gallery_list.itemDoubleClicked.connect(self._on_gallery_double_clicked)
+        self._gallery_list.model().rowsMoved.connect(self._on_gallery_reordered)
+        self._gallery_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._gallery_list.customContextMenuRequested.connect(self._on_gallery_context_menu)
         s2_outer.addWidget(self._gallery_list, stretch=1)
 
         g_ctrl = QHBoxLayout()
@@ -599,6 +865,12 @@ class PublishWorkbenchTab(QWidget):
         self._title_len_label = QLabel(f"0/{PDD_TITLE_MAX_LEN}")
         self._title_len_label.setObjectName("hint")
         title_wrap.addWidget(self._title_len_label)
+
+        copy_title_btn = QPushButton("复制")
+        copy_title_btn.setObjectName("linkBtn")
+        copy_title_btn.setToolTip("复制商品标题到剪贴板")
+        copy_title_btn.clicked.connect(self._on_copy_draft_title)
+        title_wrap.addWidget(copy_title_btn)
         tgrid.addLayout(title_wrap, 1, 1, 1, 3)
 
         tgrid.addWidget(field_label("商品类目"), 2, 0)
@@ -656,8 +928,16 @@ class PublishWorkbenchTab(QWidget):
         self._draft_attrs_edit.setMaximumHeight(120)
         s3_outer.addWidget(self._draft_attrs_edit)
 
+        desc_header = QHBoxLayout()
+        desc_header.setContentsMargins(0, 0, 0, 0)
         desc_lbl = wrapping_label("商品详情描述")
-        s3_outer.addWidget(desc_lbl)
+        desc_header.addWidget(desc_lbl)
+        desc_header.addStretch()
+        copy_desc_btn = QPushButton("复制描述")
+        copy_desc_btn.setObjectName("linkBtn")
+        copy_desc_btn.clicked.connect(self._on_copy_draft_desc)
+        desc_header.addWidget(copy_desc_btn)
+        s3_outer.addLayout(desc_header)
         self._draft_desc_edit = QPlainTextEdit()
         self._draft_desc_edit.setFixedHeight(105)
         s3_outer.addWidget(self._draft_desc_edit)
@@ -718,6 +998,22 @@ class PublishWorkbenchTab(QWidget):
 
     def refresh_shop_badge(self) -> None:
         self._shop_badge.setText(f"当前店铺：{self._pdd_tab.active_profile_summary()}")
+
+    def sync_from_settings(self) -> None:
+        """Sync default pick count when user saves changes in SettingsTab."""
+        self._pick_n_spin.setValue(self._settings_tab.default_detail_count())
+
+    def _on_copy_draft_title(self) -> None:
+        text = self._draft_title_edit.text().strip()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._log("已复制商品标题到剪贴板。")
+
+    def _on_copy_draft_desc(self) -> None:
+        text = self._draft_desc_edit.toPlainText().strip()
+        if text:
+            QApplication.clipboard().setText(text)
+            self._log("已复制商品详情描述到剪贴板。")
 
     def reload_templates(self) -> None:
         current_id = self._tpl_combo.currentData()
@@ -787,37 +1083,113 @@ class PublishWorkbenchTab(QWidget):
                 item = QListWidgetItem(Path(p).name[:12])
                 pix = QPixmap(p)
                 if not pix.isNull():
-                    item.setIcon(QIcon(pix.scaled(78, 78, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
+                    item.setIcon(QIcon(pix.scaled(68, 68, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
                 item.setToolTip(p)
                 self._photo_list.addItem(item)
                 added += 1
         if added:
+            self._update_smart_action_label()
             self._log(f"已添加 {added} 张商品实拍图（当前共 {len(self._real_photos)} 张）。")
 
     def _on_clear_real_photos(self) -> None:
         self._real_photos.clear()
         self._photo_list.clear()
+        self._update_smart_action_label()
+
+    def _remove_real_photo_at(self, row: int) -> None:
+        if 0 <= row < len(self._real_photos):
+            removed = Path(self._real_photos.pop(row)).name
+            self._photo_list.takeItem(row)
+            self._update_smart_action_label()
+            self._log(f"已移除实拍图：{removed}（剩余 {len(self._real_photos)} 张）。")
+
+    def _on_photo_double_clicked(self, item: QListWidgetItem) -> None:
+        row = self._photo_list.row(item)
+        if row < 0 or not self._real_photos:
+            return
+        preview_items = [(p, f"实拍图 {i + 1:02d} ({Path(p).name})", False) for i, p in enumerate(self._real_photos)]
+        dlg = _ImagePreviewDialog(
+            preview_items,
+            row,
+            self._thumb_cache,
+            self._full_img_cache,
+            is_gallery=False,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_photo_context_menu(self, pos) -> None:
+        item = self._photo_list.itemAt(pos)
+        if item is None:
+            return
+        row = self._photo_list.row(item)
+        menu = QMenu(self)
+        act_view = menu.addAction("查看大图")
+        act_del = menu.addAction("删除此实拍图")
+        chosen = menu.exec(self._photo_list.mapToGlobal(pos))
+        if chosen == act_view:
+            self._on_photo_double_clicked(item)
+        elif chosen == act_del:
+            self._remove_real_photo_at(row)
+
+    def _update_smart_action_label(self) -> None:
+        raw = self._smart_input_edit.text().strip()
+        if is_joytoy_url(raw) or is_hpoi_hobby_url(raw):
+            self._smart_action_btn.setText("解析链接")
+        elif self._real_photos:
+            self._smart_action_btn.setText("AI 识别并检索")
+        elif raw:
+            self._smart_action_btn.setText("检索官图")
+        else:
+            self._smart_action_btn.setText("识别 / 解析")
+
+    def _on_smart_submit(self) -> None:
+        raw = self._smart_input_edit.text().strip()
+        if is_hpoi_hobby_url(raw) or is_joytoy_url(raw):
+            self._on_parse_link()
+            return
+        if self._real_photos:
+            self._on_recognize()
+            return
+        if raw:
+            self._attach_official_candidate = False
+            self._hpoi_link_fill = False
+            self._search_kw_edit.setText(raw)
+            keywords = [seg.strip() for seg in raw.replace("，", ",").split(",") if seg.strip()]
+            self._start_hpoi_search(keywords, auto_select=True)
+            return
+        QMessageBox.information(
+            self,
+            "请先提供商品信息",
+            "请选择/拖入 1–4 张商品实拍图，或在输入框粘贴 joytoy / hpoi 链接、输入商品关键词。",
+        )
 
     def _on_paste_joytoy_url(self) -> None:
         text = QApplication.clipboard().text().strip()
         if text:
-            self._joytoy_url_edit.setText(text)
+            self._smart_input_edit.setText(text)
             if is_joytoy_url(text) or is_hpoi_hobby_url(text):
-                self._on_parse_link()
+                self._on_smart_submit()
 
     def _on_parse_link(self) -> None:
-        raw = self._joytoy_url_edit.text().strip() or self._search_kw_edit.text().strip()
+        raw = self._smart_input_edit.text().strip() or self._search_kw_edit.text().strip()
         hobby_id = parse_hpoi_hobby_id(raw)
         if hobby_id is not None:
-            self._joytoy_url_edit.setText(raw)
+            self._smart_input_edit.setText(raw)
             self._on_parse_hpoi_link(hobby_id, raw)
             return
         self._on_parse_joytoy()
 
     def _on_parse_hpoi_link(self, hobby_id: int, raw: str) -> None:
+        self._recognition = None
         self._attach_official_candidate = False
         self._joytoy_candidate = None
         self._hpoi_link_fill = True
+        self._grade_edit.clear()
+        self._code_edit.clear()
+        self._series_edit.clear()
+        self._cn_name_edit.clear()
+        self._auto_filled_cn_name = ""
         self._search_kw_edit.setText(raw)
         candidate = SearchCandidate(
             hobby_id=hobby_id,
@@ -1124,12 +1496,154 @@ class PublishWorkbenchTab(QWidget):
 
     def _update_gallery_hint(self) -> None:
         if self._current_page is None:
+            self._show_all_btn.setVisible(False)
             return
         checked_cnt = len(self._selected_gallery_urls())
         shown = self._gallery_list.count()
         total = len(self._current_page.images)
         source = "暗源官网" if self._current_page.hobby_id < 0 else f"#{self._current_page.hobby_id}"
-        self._gallery_hint.setText(f"{source} · 共 {total} 张官图（展示前 {shown} 张，已选 {checked_cnt} 张）")
+        if shown < total:
+            self._gallery_hint.setText(f"{source} · 共 {total} 张官图（展示前 {shown} 张，已选 {checked_cnt} 张）")
+            self._show_all_btn.setText(f"展开全部({total})")
+            self._show_all_btn.setVisible(True)
+        else:
+            self._gallery_hint.setText(f"{source} · 共 {total} 张官图（已选 {checked_cnt} 张 · 双击看大图/拖拽排序）")
+            self._show_all_btn.setVisible(False)
+
+    def _make_gallery_item(self, idx: int, url: str, *, checked: bool) -> QListWidgetItem:
+        item = QListWidgetItem()
+        item.setFlags(
+            item.flags()
+            | Qt.ItemFlag.ItemIsUserCheckable
+            | Qt.ItemFlag.ItemIsDragEnabled
+            | Qt.ItemFlag.ItemIsEnabled
+            | Qt.ItemFlag.ItemIsSelectable
+        )
+        item.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+        item.setData(Qt.ItemDataRole.UserRole, url)
+        item.setToolTip(f"双击查看大图 · 拖拽可调整顺序\n{url}")
+        self._style_gallery_item(item, idx)
+        cached_thumb = self._thumb_cache.get(url)
+        if cached_thumb:
+            pix = QPixmap()
+            if pix.loadFromData(cached_thumb):
+                item.setIcon(
+                    QIcon(
+                        pix.scaled(
+                            96,
+                            96,
+                            Qt.AspectRatioMode.KeepAspectRatio,
+                            Qt.TransformationMode.SmoothTransformation,
+                        )
+                    )
+                )
+        return item
+
+    def _renumber_gallery_items(self) -> None:
+        self._gallery_list.blockSignals(True)
+        for idx in range(self._gallery_list.count()):
+            item = self._gallery_list.item(idx)
+            self._style_gallery_item(item, idx)
+        self._gallery_list.blockSignals(False)
+        self._update_gallery_hint()
+
+    def _on_gallery_reordered(self, *_args) -> None:
+        self._renumber_gallery_items()
+
+    def _move_gallery_item_to_first(self, row: int) -> None:
+        if row <= 0 or row >= self._gallery_list.count():
+            return
+        self._gallery_list.blockSignals(True)
+        item = self._gallery_list.takeItem(row)
+        if item is not None:
+            item.setCheckState(Qt.CheckState.Checked)
+            self._gallery_list.insertItem(0, item)
+            self._gallery_list.setCurrentRow(0)
+        self._gallery_list.blockSignals(False)
+        self._renumber_gallery_items()
+
+    def _toggle_gallery_item_checked(self, row: int) -> None:
+        if not (0 <= row < self._gallery_list.count()):
+            return
+        item = self._gallery_list.item(row)
+        new_state = (
+            Qt.CheckState.Unchecked
+            if item.checkState() == Qt.CheckState.Checked
+            else Qt.CheckState.Checked
+        )
+        item.setCheckState(new_state)
+
+    def _on_gallery_double_clicked(self, item: QListWidgetItem) -> None:
+        row = self._gallery_list.row(item)
+        if row < 0 or self._gallery_list.count() == 0:
+            return
+        preview_items: list[tuple[str, str, bool]] = []
+        for idx in range(self._gallery_list.count()):
+            it = self._gallery_list.item(idx)
+            url = str(it.data(Qt.ItemDataRole.UserRole) or "")
+            checked = it.checkState() == Qt.CheckState.Checked
+            preview_items.append((url, f"官图 {idx + 1:02d}", checked))
+        dlg = _ImagePreviewDialog(
+            preview_items,
+            row,
+            self._thumb_cache,
+            self._full_img_cache,
+            is_gallery=True,
+            parent=self,
+        )
+        dlg.toggle_checked_requested.connect(self._toggle_gallery_item_checked)
+        dlg.move_to_first_requested.connect(self._move_gallery_item_to_first)
+        dlg.exec()
+
+    def _on_gallery_context_menu(self, pos) -> None:
+        item = self._gallery_list.itemAt(pos)
+        if item is None:
+            return
+        row = self._gallery_list.row(item)
+        checked = item.checkState() == Qt.CheckState.Checked
+        menu = QMenu(self)
+        act_view = menu.addAction("查看大图")
+        act_cover = menu.addAction("设为首图（移至第 1 位）")
+        act_cover.setEnabled(row > 0)
+        act_toggle = menu.addAction("取消勾选" if checked else "勾选此图")
+        chosen = menu.exec(self._gallery_list.mapToGlobal(pos))
+        if chosen == act_view:
+            self._on_gallery_double_clicked(item)
+        elif chosen == act_cover:
+            self._move_gallery_item_to_first(row)
+        elif chosen == act_toggle:
+            self._toggle_gallery_item_checked(row)
+
+    def _on_show_all_gallery(self) -> None:
+        page = self._current_page
+        if page is None:
+            return
+        current_count = self._gallery_list.count()
+        if current_count >= len(page.images):
+            self._show_all_btn.setVisible(False)
+            return
+
+        existing_urls = {
+            str(self._gallery_list.item(i).data(Qt.ItemDataRole.UserRole) or "")
+            for i in range(current_count)
+        }
+        new_pairs: list[tuple[int, str]] = []
+        self._gallery_list.blockSignals(True)
+        for url in page.images:
+            if url in existing_urls:
+                continue
+            idx = self._gallery_list.count()
+            self._gallery_list.addItem(self._make_gallery_item(idx, url, checked=False))
+            if url not in self._thumb_cache:
+                new_pairs.append((idx, url))
+        self._gallery_list.blockSignals(False)
+        self._update_gallery_hint()
+
+        if new_pairs:
+            worker = _ThumbWorker(self._gallery_req_id, new_pairs)
+            worker.thumb_ready.connect(self._on_gallery_thumb_ready)
+            self._track_worker(worker)
+            worker.start()
 
     def _on_gallery_item_changed(self, item: QListWidgetItem) -> None:
         idx = self._gallery_list.row(item)
@@ -1145,29 +1659,10 @@ class PublishWorkbenchTab(QWidget):
         self._gallery_list.blockSignals(True)
         self._gallery_list.clear()
         pick_n = self._pick_n_spin.value()
-        display_urls = page.images[:16]
+        initial_limit = max(16, pick_n)
+        display_urls = page.images[:initial_limit]
         for idx, url in enumerate(display_urls):
-            item = QListWidgetItem()
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Checked if idx < pick_n else Qt.CheckState.Unchecked)
-            item.setData(Qt.ItemDataRole.UserRole, url)
-            item.setToolTip(url)
-            self._style_gallery_item(item, idx)
-            cached_thumb = self._thumb_cache.get(url)
-            if cached_thumb:
-                pix = QPixmap()
-                if pix.loadFromData(cached_thumb):
-                    item.setIcon(
-                        QIcon(
-                            pix.scaled(
-                                96,
-                                96,
-                                Qt.AspectRatioMode.KeepAspectRatio,
-                                Qt.TransformationMode.SmoothTransformation,
-                            )
-                        )
-                    )
-            self._gallery_list.addItem(item)
+            self._gallery_list.addItem(self._make_gallery_item(idx, url, checked=idx < pick_n))
         self._gallery_list.blockSignals(False)
 
         self._update_gallery_hint()
@@ -1203,12 +1698,24 @@ class PublishWorkbenchTab(QWidget):
         attrs = page.attributes
         maker = attrs.get("制作") or attrs.get("厂商") or attrs.get("生产厂商") or ""
         maker_l = maker.lower()
+        brand = ""
         if "万代" in maker or "bandai" in maker_l:
-            self._brand_combo.setCurrentText("万代")
+            brand = "万代"
         elif "暗源" in maker or "joytoy" in maker_l:
-            self._brand_combo.setCurrentText("暗源")
+            brand = "暗源"
         elif maker:
-            self._brand_combo.setCurrentText(maker)
+            brand = maker
+        if brand:
+            self._brand_combo.setCurrentText(brand)
+            best_tpl = self._store.pick_best_for_brand(brand, self._templates)
+            if best_tpl is not None:
+                for idx in range(self._tpl_combo.count()):
+                    if self._tpl_combo.itemData(idx) == best_tpl.id:
+                        self._tpl_combo.blockSignals(True)
+                        self._tpl_combo.setCurrentIndex(idx)
+                        self._tpl_combo.blockSignals(False)
+                        break
+                self._pick_n_spin.setValue(best_tpl.detail_image_count)
         scale = attrs.get("比例") or attrs.get("规格") or ""
         series_grade = attrs.get("系列") or ""
         if scale:
@@ -1232,20 +1739,31 @@ class PublishWorkbenchTab(QWidget):
         self._thumb_cache[url] = thumb_bytes
         if req_id != self._gallery_req_id:
             return
+        target_item: QListWidgetItem | None = None
         if 0 <= idx < self._gallery_list.count():
-            item = self._gallery_list.item(idx)
-            if item.data(Qt.ItemDataRole.UserRole) != url:
-                return
-            pix = QPixmap()
-            if pix.loadFromData(thumb_bytes):
-                self._gallery_list.blockSignals(True)
-                item.setIcon(
-                    QIcon(pix.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
-                )
-                self._gallery_list.blockSignals(False)
+            cand_item = self._gallery_list.item(idx)
+            if cand_item.data(Qt.ItemDataRole.UserRole) == url:
+                target_item = cand_item
+        if target_item is None:
+            for row in range(self._gallery_list.count()):
+                cand_item = self._gallery_list.item(row)
+                if cand_item.data(Qt.ItemDataRole.UserRole) == url:
+                    target_item = cand_item
+                    break
+        if target_item is None:
+            return
+        pix = QPixmap()
+        if pix.loadFromData(thumb_bytes):
+            self._gallery_list.blockSignals(True)
+            target_item.setIcon(
+                QIcon(pix.scaled(96, 96, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+            )
+            self._gallery_list.blockSignals(False)
 
     def _on_pick_first_n(self) -> None:
         n = self._pick_n_spin.value()
+        if self._current_page is not None and n > self._gallery_list.count() and len(self._current_page.images) > self._gallery_list.count():
+            self._on_show_all_gallery()
         self._gallery_list.blockSignals(True)
         for idx in range(self._gallery_list.count()):
             item = self._gallery_list.item(idx)
@@ -1375,6 +1893,13 @@ class PublishWorkbenchTab(QWidget):
         self._draft_attrs_edit.setPlainText("\n".join(f"{k}: {v}" for k, v in draft.attributes.items()))
         self._draft_desc_edit.setPlainText(draft.description)
         self._update_title_counter()
+        if draft.title_truncated:
+            length = pdd_title_length(draft.title)
+            self._title_len_label.setText(f"{length}/{PDD_TITLE_MAX_LEN} (已截断)")
+            self._title_len_label.setStyleSheet("color: #b45309; font-weight: 600;")
+            self._title_len_label.setToolTip("原模板生成标题超过拼多多 60 字符上限，已自动截断，请按需微调。")
+        else:
+            self._title_len_label.setToolTip("")
 
     def _build_live_draft(self) -> PublishDraft:
         tpl = self._current_template() or PublishTemplate(id="ad-hoc", name="临时模板")
@@ -1478,7 +2003,10 @@ class PublishWorkbenchTab(QWidget):
 
     def shutdown(self) -> None:
         for worker in list(self._workers):
-            if hasattr(worker, "request_cancel"):
-                worker.request_cancel()
-            if worker.isRunning():
-                worker.wait(4000)
+            try:
+                if hasattr(worker, "request_cancel"):
+                    worker.request_cancel()
+                if worker.isRunning():
+                    worker.wait(4000)
+            except RuntimeError:
+                continue

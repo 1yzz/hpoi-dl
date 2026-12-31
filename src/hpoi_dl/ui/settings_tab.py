@@ -200,6 +200,10 @@ class SettingsTab(QWidget):
         dir_row.addWidget(browse_btn)
         egrid.addLayout(dir_row, 2, 1, 1, 3)
 
+        self._auto_trim_check = QCheckBox("自动裁去纯白/纯黑多余留白，使商品主体在 1:1 主图中更饱满（推荐）")
+        self._auto_trim_check.setChecked(True)
+        egrid.addWidget(self._auto_trim_check, 3, 0, 1, 4)
+
         eouter.addLayout(egrid)
         layout.addWidget(ecard)
         layout.addStretch()
@@ -259,6 +263,8 @@ class SettingsTab(QWidget):
             select_combo_data(self._fill_combo, str(self._settings.value("workbench/fill", "white")))
             self._max_mb_spin.setValue(float(self._settings.value("workbench/max_mb", 2.5)))
             self._out_dir_edit.setText(str(self._settings.value("workbench/out_dir", default_output_dir())))
+            trim_val = self._settings.value("workbench/auto_trim", True)
+            self._auto_trim_check.setChecked(str(trim_val).lower() not in {"false", "0"})
         finally:
             self._loading = False
 
@@ -274,6 +280,7 @@ class SettingsTab(QWidget):
         self._settings.setValue("workbench/fill", str(self._fill_combo.currentData()))
         self._settings.setValue("workbench/max_mb", self._max_mb_spin.value())
         self._settings.setValue("workbench/out_dir", self._out_dir_edit.text().strip() or default_output_dir())
+        self._settings.setValue("workbench/auto_trim", self._auto_trim_check.isChecked())
         self.settings_changed.emit()
 
     def _on_save_clicked(self) -> None:
@@ -319,6 +326,7 @@ class SettingsTab(QWidget):
             fill=str(self._fill_combo.currentData()),
             short_side=self._side_spin.value(),
             max_kb=round(self._max_mb_spin.value() * 1024),
+            auto_trim=self._auto_trim_check.isChecked(),
         )
 
     def default_detail_count(self) -> int:

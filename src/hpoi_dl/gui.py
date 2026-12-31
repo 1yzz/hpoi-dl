@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
 
         self._template_tab.templates_changed.connect(self._publish_tab.reload_templates)
         self._pdd_tab.active_session_changed.connect(lambda _pid, _ch: self._publish_tab.refresh_shop_badge())
+        self._settings_tab.settings_changed.connect(self._publish_tab.sync_from_settings)
 
         self._tabs.addTab(self._publish_tab, "识图发品工作台")
         self._tabs.addTab(self._template_tab, "发布模板管理")

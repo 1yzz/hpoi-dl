@@ -317,9 +317,9 @@ class TemplateStore:
         b = brand.strip().lower()
         if b:
             for tpl in items:
-                if tpl.brand_match and tpl.brand_match.strip().lower() in b or b in tpl.brand_match.strip().lower():
-                    if tpl.brand_match.strip():
-                        return tpl
+                bm = tpl.brand_match.strip().lower()
+                if bm and (bm in b or b in bm):
+                    return tpl
         return items[0]
 
 

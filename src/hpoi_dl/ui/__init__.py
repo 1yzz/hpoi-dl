@@ -6,6 +6,8 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
+from hpoi_dl.ui.theme import expand_checkbox, field_label, fit_combo, wrapping_label
+
 FORMAT_ITEMS: list[tuple[str, str]] = [
     ("JPG (.jpg)", "jpg"),
     ("PNG (.png)", "png"),
@@ -63,14 +65,31 @@ def make_card(title: str) -> tuple[QFrame, QVBoxLayout, QHBoxLayout]:
     card = QFrame()
     card.setObjectName("card")
     outer = QVBoxLayout(card)
-    outer.setContentsMargins(14, 12, 14, 12)
-    outer.setSpacing(10)
+    outer.setContentsMargins(16, 14, 16, 14)
+    outer.setSpacing(12)
 
     header = QHBoxLayout()
     header.setContentsMargins(0, 0, 0, 0)
+    header.setSpacing(8)
     label = QLabel(title)
     label.setObjectName("cardTitle")
-    header.addWidget(label)
-    header.addStretch()
+    label.setWordWrap(True)
+    header.addWidget(label, stretch=1)
     outer.addLayout(header)
     return card, outer, header
+
+
+__all__ = [
+    "FILL_ITEMS",
+    "FORMAT_ITEMS",
+    "RATIO_ITEMS",
+    "SHORT_SIDE_ITEMS",
+    "default_output_dir",
+    "expand_checkbox",
+    "field_label",
+    "fit_combo",
+    "format_bytes",
+    "make_card",
+    "select_combo_data",
+    "wrapping_label",
+]

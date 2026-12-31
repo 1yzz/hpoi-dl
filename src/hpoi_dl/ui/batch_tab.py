@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QLabel,
     QLineEdit,
     QMessageBox,
     QPlainTextEdit,
@@ -38,9 +37,12 @@ from hpoi_dl.ui import (
     RATIO_ITEMS,
     SHORT_SIDE_ITEMS,
     default_output_dir,
+    field_label,
+    fit_combo,
     format_bytes,
     make_card,
     select_combo_data,
+    wrapping_label,
 )
 
 
@@ -131,7 +133,7 @@ class BatchExportTab(QWidget):
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setContentsMargins(4, 8, 4, 4)
         layout.setSpacing(12)
 
         layout.addWidget(self._build_input_card())
@@ -142,10 +144,6 @@ class BatchExportTab(QWidget):
     def _build_input_card(self) -> QFrame:
         card, outer, header = make_card("词条链接或编号")
 
-        self._input_hint = QLabel("")
-        self._input_hint.setObjectName("hint")
-        header.addWidget(self._input_hint)
-
         self._paste_btn = QPushButton("粘贴")
         self._paste_btn.setObjectName("linkBtn")
         self._paste_btn.clicked.connect(self._on_paste)
@@ -155,6 +153,9 @@ class BatchExportTab(QWidget):
         self._clear_input_btn.setObjectName("linkBtn")
         self._clear_input_btn.clicked.connect(self._on_clear_input)
         header.addWidget(self._clear_input_btn)
+
+        self._input_hint = wrapping_label("")
+        outer.addWidget(self._input_hint)
 
         self._url_input = QPlainTextEdit()
         self._url_input.setPlaceholderText(
@@ -175,33 +176,37 @@ class BatchExportTab(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
-        grid.addWidget(QLabel("导出格式"), 0, 0)
+        grid.addWidget(field_label("导出格式"), 0, 0)
         self._fmt_combo = QComboBox()
         for label, value in FORMAT_ITEMS:
             self._fmt_combo.addItem(label, value)
+        fit_combo(self._fmt_combo, 10)
         self._fmt_combo.currentIndexChanged.connect(self._sync_option_states)
         grid.addWidget(self._fmt_combo, 0, 1)
 
-        grid.addWidget(QLabel("画布比例"), 0, 2)
+        grid.addWidget(field_label("画布比例"), 0, 2)
         self._ratio_combo = QComboBox()
         for label, value in RATIO_ITEMS:
             self._ratio_combo.addItem(label, value)
+        fit_combo(self._ratio_combo, 10)
         self._ratio_combo.currentIndexChanged.connect(self._sync_option_states)
         grid.addWidget(self._ratio_combo, 0, 3)
 
-        grid.addWidget(QLabel("留白填充"), 1, 0)
+        grid.addWidget(field_label("留白填充"), 1, 0)
         self._fill_combo = QComboBox()
         for label, value in FILL_ITEMS:
             self._fill_combo.addItem(label, value)
+        fit_combo(self._fill_combo, 10)
         grid.addWidget(self._fill_combo, 1, 1)
 
-        grid.addWidget(QLabel("短边像素"), 1, 2)
+        grid.addWidget(field_label("短边像素"), 1, 2)
         side_row = QHBoxLayout()
         side_row.setContentsMargins(0, 0, 0, 0)
         side_row.setSpacing(6)
         self._short_side_combo = QComboBox()
         for label, value in SHORT_SIDE_ITEMS:
             self._short_side_combo.addItem(label, value)
+        fit_combo(self._short_side_combo, 8)
         self._short_side_combo.currentIndexChanged.connect(self._sync_option_states)
         side_row.addWidget(self._short_side_combo, stretch=1)
 
@@ -214,7 +219,7 @@ class BatchExportTab(QWidget):
         side_row.addWidget(self._custom_side_spin)
         grid.addLayout(side_row, 1, 3)
 
-        grid.addWidget(QLabel("体积上限"), 2, 0)
+        grid.addWidget(field_label("体积上限"), 2, 0)
         self._max_mb_spin = QDoubleSpinBox()
         self._max_mb_spin.setRange(0.0, 50.0)
         self._max_mb_spin.setDecimals(1)
@@ -224,7 +229,7 @@ class BatchExportTab(QWidget):
         self._max_mb_spin.setValue(3.0)
         grid.addWidget(self._max_mb_spin, 2, 1)
 
-        grid.addWidget(QLabel("并发下载"), 2, 2)
+        grid.addWidget(field_label("并发下载"), 2, 2)
         conc_row = QHBoxLayout()
         conc_row.setContentsMargins(0, 0, 0, 0)
         conc_row.setSpacing(12)
@@ -239,7 +244,7 @@ class BatchExportTab(QWidget):
         conc_row.addStretch()
         grid.addLayout(conc_row, 2, 3)
 
-        grid.addWidget(QLabel("保存目录"), 3, 0)
+        grid.addWidget(field_label("保存目录"), 3, 0)
         dir_row = QHBoxLayout()
         dir_row.setContentsMargins(0, 0, 0, 0)
         dir_row.setSpacing(8)
@@ -281,8 +286,7 @@ class BatchExportTab(QWidget):
 
         row.addStretch()
 
-        self._status_label = QLabel("就绪")
-        self._status_label.setObjectName("hint")
+        self._status_label = wrapping_label("就绪")
         row.addWidget(self._status_label)
         return row
 

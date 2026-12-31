@@ -59,7 +59,7 @@ from hpoi_dl.templates import (
     pdd_title_length,
     render_draft,
 )
-from hpoi_dl.ui import format_bytes, make_card
+from hpoi_dl.ui import expand_checkbox, field_label, fit_combo, format_bytes, make_card, wrapping_label
 from hpoi_dl.ui.pdd_tab import PddSessionTab
 from hpoi_dl.ui.settings_tab import SettingsTab
 from hpoi_dl.vision import RecognitionResult, VisionConfig, VisionError, recognize_product_images
@@ -649,10 +649,12 @@ class PublishWorkbenchTab(QWidget):
 
     def _build_ui(self) -> None:
         root_layout = QVBoxLayout(self)
-        root_layout.setContentsMargins(12, 12, 12, 12)
-        root_layout.setSpacing(10)
+        root_layout.setContentsMargins(4, 8, 4, 4)
+        root_layout.setSpacing(12)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(10)
         root_layout.addWidget(splitter, stretch=1)
 
         # ================= LEFT COLUMN: Step 1 + Step 2 =================
@@ -661,8 +663,8 @@ class PublishWorkbenchTab(QWidget):
         left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         left_container = QWidget()
         left_layout = QVBoxLayout(left_container)
-        left_layout.setContentsMargins(0, 0, 6, 0)
-        left_layout.setSpacing(10)
+        left_layout.setContentsMargins(0, 0, 8, 0)
+        left_layout.setSpacing(12)
 
         # Step 1: Real photo recognition or product URL
         s1_card, s1_outer, s1_header = make_card("步骤 1 · 实拍图识别 / 粘贴商品链接")
@@ -686,7 +688,7 @@ class PublishWorkbenchTab(QWidget):
 
         input_row = QHBoxLayout()
         input_row.setContentsMargins(0, 0, 0, 0)
-        input_row.setSpacing(6)
+        input_row.setSpacing(8)
         self._smart_input_edit = QLineEdit()
         self._smart_input_edit.setClearButtonEnabled(True)
         self._smart_input_edit.setPlaceholderText(
@@ -720,52 +722,53 @@ class PublishWorkbenchTab(QWidget):
         rgrid.setColumnStretch(1, 1)
         rgrid.setColumnStretch(3, 1)
 
-        rgrid.addWidget(QLabel("品牌"), 0, 0)
+        rgrid.addWidget(field_label("品牌"), 0, 0)
         self._brand_combo = QComboBox()
         self._brand_combo.setEditable(True)
         self._brand_combo.addItems(["万代", "暗源", "其他"])
+        fit_combo(self._brand_combo, 8)
         rgrid.addWidget(self._brand_combo, 0, 1)
 
-        rgrid.addWidget(QLabel("等级/比例"), 0, 2)
+        rgrid.addWidget(field_label("等级/比例"), 0, 2)
         self._grade_edit = QLineEdit()
         self._grade_edit.setPlaceholderText("如 RG 1/144 / 1/18")
         rgrid.addWidget(self._grade_edit, 0, 3)
 
-        rgrid.addWidget(QLabel("型号/货号"), 1, 0)
+        rgrid.addWidget(field_label("型号/货号"), 1, 0)
         self._code_edit = QLineEdit()
         self._code_edit.setPlaceholderText("如 RX-78-2 / JT00547")
         rgrid.addWidget(self._code_edit, 1, 1)
 
-        rgrid.addWidget(QLabel("系列"), 1, 2)
+        rgrid.addWidget(field_label("系列"), 1, 2)
         self._series_edit = QLineEdit()
         self._series_edit.setPlaceholderText("如 机动战士高达 / 战锤40000")
         rgrid.addWidget(self._series_edit, 1, 3)
 
-        rgrid.addWidget(QLabel("商品中文名"), 2, 0)
+        rgrid.addWidget(field_label("商品中文名"), 2, 0)
         self._cn_name_edit = QLineEdit()
         self._cn_name_edit.setPlaceholderText("识别后自动填充，也可手动输入后直接搜 Hpoi")
         rgrid.addWidget(self._cn_name_edit, 2, 1, 1, 3)
 
-        rgrid.addWidget(QLabel("Hpoi 搜索词"), 3, 0)
-        search_row = QHBoxLayout()
-        search_row.setContentsMargins(0, 0, 0, 0)
-        search_row.setSpacing(6)
+        rgrid.addWidget(field_label("Hpoi 搜索词"), 3, 0)
         self._search_kw_edit = QLineEdit()
         self._search_kw_edit.setPlaceholderText("识别后自动生成，可微调后按回车或点击检索")
         self._search_kw_edit.returnPressed.connect(self._on_manual_search)
-        search_row.addWidget(self._search_kw_edit, stretch=1)
+        rgrid.addWidget(self._search_kw_edit, 3, 1, 1, 3)
+
+        search_btn_row = QHBoxLayout()
+        search_btn_row.setContentsMargins(0, 0, 0, 0)
+        search_btn_row.addStretch()
         self._search_btn = QPushButton("检索官图")
         self._search_btn.clicked.connect(self._on_manual_search)
-        search_row.addWidget(self._search_btn)
-        rgrid.addLayout(search_row, 3, 1, 1, 3)
+        search_btn_row.addWidget(self._search_btn)
+        rgrid.addLayout(search_btn_row, 4, 1, 1, 3)
 
         s1_outer.addLayout(rgrid)
         left_layout.addWidget(s1_card)
 
         # Step 2: Hpoi candidate & 4x 1:1 JPG selector
         s2_card, s2_outer, s2_header = make_card("步骤 2 · 官图词条匹配与 1:1 JPG 详情图挑选")
-        self._gallery_hint = QLabel("双击查看大图 · 拖拽调整顺序（第 1 张为首图）")
-        self._gallery_hint.setObjectName("hint")
+        self._gallery_hint = wrapping_label("双击查看大图 · 拖拽调整顺序（第 1 张为首图）")
         s2_header.addWidget(self._gallery_hint)
 
         self._show_all_btn = QPushButton("展开全部")
@@ -798,7 +801,7 @@ class PublishWorkbenchTab(QWidget):
 
         g_ctrl = QHBoxLayout()
         g_ctrl.setSpacing(8)
-        g_ctrl.addWidget(QLabel("勾选前"))
+        g_ctrl.addWidget(field_label("勾选前"))
         self._pick_n_spin = QSpinBox()
         self._pick_n_spin.setRange(1, 20)
         self._pick_n_spin.setValue(self._settings_tab.default_detail_count())
@@ -812,14 +815,13 @@ class PublishWorkbenchTab(QWidget):
         uncheck_btn = QPushButton("取消全选")
         uncheck_btn.clicked.connect(self._on_uncheck_all)
         g_ctrl.addWidget(uncheck_btn)
-
         g_ctrl.addStretch()
+        s2_outer.addLayout(g_ctrl)
 
         self._export_selected_btn = QPushButton("下载并导出所选 1:1 JPG")
         self._export_selected_btn.setObjectName("primaryBtn")
         self._export_selected_btn.clicked.connect(self._on_export_selected)
-        g_ctrl.addWidget(self._export_selected_btn)
-        s2_outer.addLayout(g_ctrl)
+        s2_outer.addWidget(self._export_selected_btn)
 
         left_layout.addWidget(s2_card, stretch=1)
         left_scroll.setWidget(left_container)
@@ -831,8 +833,8 @@ class PublishWorkbenchTab(QWidget):
         right_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         right_container = QWidget()
         right_layout = QVBoxLayout(right_container)
-        right_layout.setContentsMargins(6, 0, 0, 0)
-        right_layout.setSpacing(10)
+        right_layout.setContentsMargins(8, 0, 0, 0)
+        right_layout.setSpacing(12)
 
         # Step 3: Template fill & draft preview
         s3_card, s3_outer, s3_header = make_card("步骤 3 · 套用发布模板与商品字段预览")
@@ -847,12 +849,13 @@ class PublishWorkbenchTab(QWidget):
         tgrid.setColumnStretch(1, 1)
         tgrid.setColumnStretch(3, 1)
 
-        tgrid.addWidget(QLabel("选择发布模板"), 0, 0)
+        tgrid.addWidget(field_label("选择发布模板"), 0, 0)
         self._tpl_combo = QComboBox()
+        fit_combo(self._tpl_combo, 18)
         self._tpl_combo.currentIndexChanged.connect(self._apply_current_template)
         tgrid.addWidget(self._tpl_combo, 0, 1, 1, 3)
 
-        tgrid.addWidget(QLabel("商品标题"), 1, 0)
+        tgrid.addWidget(field_label("商品标题"), 1, 0)
         title_wrap = QHBoxLayout()
         title_wrap.setContentsMargins(0, 0, 0, 0)
         title_wrap.setSpacing(6)
@@ -870,42 +873,41 @@ class PublishWorkbenchTab(QWidget):
         title_wrap.addWidget(copy_title_btn)
         tgrid.addLayout(title_wrap, 1, 1, 1, 3)
 
-        tgrid.addWidget(QLabel("商品类目"), 2, 0)
+        tgrid.addWidget(field_label("商品类目"), 2, 0)
         self._draft_cat_edit = QLineEdit()
         tgrid.addWidget(self._draft_cat_edit, 2, 1, 1, 3)
 
-        tgrid.addWidget(QLabel("拼单价 (元)"), 3, 0)
+        tgrid.addWidget(field_label("拼单价 (元)"), 3, 0)
         self._draft_group_price = QLineEdit()
         tgrid.addWidget(self._draft_group_price, 3, 1)
 
-        tgrid.addWidget(QLabel("单买价 (元)"), 3, 2)
+        tgrid.addWidget(field_label("单买价 (元)"), 3, 2)
         self._draft_single_price = QLineEdit()
         tgrid.addWidget(self._draft_single_price, 3, 3)
 
-        tgrid.addWidget(QLabel("市场价 (元)"), 4, 0)
+        tgrid.addWidget(field_label("市场价 (元)"), 4, 0)
         self._draft_market_price = QLineEdit()
         tgrid.addWidget(self._draft_market_price, 4, 1)
 
-        tgrid.addWidget(QLabel("库存"), 4, 2)
+        tgrid.addWidget(field_label("库存"), 4, 2)
         self._draft_stock_spin = QSpinBox()
         self._draft_stock_spin.setRange(0, 999999)
         self._draft_stock_spin.setValue(10)
         tgrid.addWidget(self._draft_stock_spin, 4, 3)
 
-        tgrid.addWidget(QLabel("SKU 规格名"), 5, 0)
+        tgrid.addWidget(field_label("SKU 规格名"), 5, 0)
         self._draft_sku_name = QLineEdit()
         tgrid.addWidget(self._draft_sku_name, 5, 1)
 
-        tgrid.addWidget(QLabel("SKU 规格值"), 5, 2)
+        tgrid.addWidget(field_label("SKU 规格值"), 5, 2)
         self._draft_sku_val = QLineEdit()
         tgrid.addWidget(self._draft_sku_val, 5, 3)
 
-        tgrid.addWidget(QLabel("待上传 1:1 图片"), 6, 0)
+        tgrid.addWidget(field_label("待上传 1:1 图片"), 6, 0)
         img_row = QHBoxLayout()
         img_row.setContentsMargins(0, 0, 0, 0)
         img_row.setSpacing(6)
-        self._ready_imgs_label = QLabel("尚未导出（可在左侧勾选 4 张官图后点击导出）")
-        self._ready_imgs_label.setObjectName("hint")
+        self._ready_imgs_label = wrapping_label("尚未导出（可在左侧勾选 4 张官图后点击导出）")
         img_row.addWidget(self._ready_imgs_label, stretch=1)
 
         add_local_img_btn = QPushButton("补充本地图")
@@ -919,17 +921,16 @@ class PublishWorkbenchTab(QWidget):
 
         s3_outer.addLayout(tgrid)
 
-        attr_lbl = QLabel("自动填充的属性字段（每行「属性名: 值」，发布时按字段匹配）")
-        attr_lbl.setObjectName("hint")
+        attr_lbl = wrapping_label("自动填充的属性字段（每行「属性名: 值」，发布时按字段匹配）")
         s3_outer.addWidget(attr_lbl)
         self._draft_attrs_edit = QPlainTextEdit()
-        self._draft_attrs_edit.setFixedHeight(78)
+        self._draft_attrs_edit.setMinimumHeight(78)
+        self._draft_attrs_edit.setMaximumHeight(120)
         s3_outer.addWidget(self._draft_attrs_edit)
 
         desc_header = QHBoxLayout()
         desc_header.setContentsMargins(0, 0, 0, 0)
-        desc_lbl = QLabel("商品详情描述")
-        desc_lbl.setObjectName("hint")
+        desc_lbl = wrapping_label("商品详情描述")
         desc_header.addWidget(desc_lbl)
         desc_header.addStretch()
         copy_desc_btn = QPushButton("复制描述")
@@ -945,11 +946,12 @@ class PublishWorkbenchTab(QWidget):
 
         # Step 4: Publish to PDD MMS
         s4_card, s4_outer, s4_header = make_card("步骤 4 · 发布到拼多多商家平台（mms.pinduoduo.com）")
-        self._shop_badge = QLabel("")
-        self._shop_badge.setObjectName("hint")
+        self._shop_badge = wrapping_label("")
         s4_header.addWidget(self._shop_badge)
 
-        self._auto_submit_check = QCheckBox("全自动直接提交上架（默认不勾选：自动填表存草稿并保持浏览器打开供您核对）")
+        self._auto_submit_check = expand_checkbox(
+            QCheckBox("全自动直接提交上架（默认不勾选：自动填表存草稿并保持浏览器打开供您核对）")
+        )
         s4_outer.addWidget(self._auto_submit_check)
 
         pub_row = QHBoxLayout()
@@ -982,7 +984,9 @@ class PublishWorkbenchTab(QWidget):
         right_layout.addWidget(s4_card, stretch=1)
         right_scroll.setWidget(right_container)
         splitter.addWidget(right_scroll)
-        splitter.setSizes([520, 520])
+        left_scroll.setMinimumWidth(420)
+        right_scroll.setMinimumWidth(420)
+        splitter.setSizes([620, 620])
 
     # ---------- Helpers ----------
     def _log(self, msg: str) -> None:

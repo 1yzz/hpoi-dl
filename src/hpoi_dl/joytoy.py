@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlparse
@@ -349,6 +350,8 @@ async def fetch_joytoy_product(client: httpx.AsyncClient, url_or_slug: str) -> J
     api_url = f"{JOYTOY_API_BASE}/product/product_detail"
     reason = ""
     for attempt in range(RETRIES):
+        if attempt:
+            await asyncio.sleep(0.6 * 2**attempt)
         try:
             response = await client.get(api_url, params={"page_url": slug}, headers=JOYTOY_HEADERS)
         except httpx.TransportError as exc:

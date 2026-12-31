@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from hpoi_dl.pdd_browser import (
+    DEFAULT_SELECTORS,
     _resolve_browser_channels,
     browser_user_data_dir,
     list_profiles,
@@ -20,7 +21,7 @@ from hpoi_dl.pdd_browser import (
     save_profile_meta,
 )
 from hpoi_dl.pipeline import export_selected_images
-from hpoi_dl.process import ExportOptions
+from hpoi_dl.process import ExportOptions, export_image
 
 
 def _write_rect_image(path: Path, width: int, height: int, color: tuple[int, int, int]) -> str:
@@ -72,6 +73,31 @@ def test_browser_channel_priority():
     assert _resolve_browser_channels("auto") == ["msedge", "chrome", None]
     assert _resolve_browser_channels("msedge") == ["msedge", None]
     assert _resolve_browser_channels("chromium") == [None]
+
+
+def test_pdd_main_and_detail_upload_selectors_do_not_collide():
+    assert set(DEFAULT_SELECTORS["main_image_file_input"]).isdisjoint(
+        set(DEFAULT_SELECTORS["detail_image_file_input"])
+    )
+
+
+def test_auto_trim_makes_subject_larger_on_1x1_canvas(tmp_path: Path):
+    # 1000x1000 white canvas with a 300x300 red subject centered inside
+    canvas = np.full((1000, 1000, 3), 255, dtype=np.uint8)
+    canvas[350:650, 350:650] = (0, 0, 220)
+    ok, raw = cv2.imencode(".png", canvas)
+    assert ok
+
+    out_no_trim = tmp_path / "no_trim.jpg"
+    out_trim = tmp_path / "trimmed.jpg"
+    export_image(raw.tobytes(), str(out_no_trim), ExportOptions(fmt="jpg", ratio=(1, 1), short_side=500, auto_trim=False))
+    export_image(raw.tobytes(), str(out_trim), ExportOptions(fmt="jpg", ratio=(1, 1), short_side=500, auto_trim=True))
+
+    img_no_trim = cv2.imread(str(out_no_trim))
+    img_trim = cv2.imread(str(out_trim))
+    non_white_no_trim = int(np.any(img_no_trim < 200, axis=2).sum())
+    non_white_trim = int(np.any(img_trim < 200, axis=2).sum())
+    assert non_white_trim > non_white_no_trim * 4
 
 
 @pytest.mark.asyncio
@@ -177,6 +203,61 @@ def test_gui_main_window_instantiates_all_five_tabs_offscreen(tmp_path: Path, mo
         assert tab._gallery_list.count() == 10
         assert tab._gallery_list.item(0).data(Qt.ItemDataRole.UserRole) == page_old.images[0]
         assert tab._gallery_hint.text().startswith("#116625")
+
+        # Unified smart input box dynamically adapts action button label across link / keyword / photo modes
+        tab._smart_input_edit.clear()
+        tab._on_clear_real_photos()
+        assert tab._smart_action_btn.text() == "识别 / 解析"
+
+        tab._smart_input_edit.setText("https://www.hpoi.com/hobby/116627")
+        assert tab._smart_action_btn.text() == "解析链接"
+
+        tab._smart_input_edit.setText("https://www.joytoy.com/products/example-item")
+        assert tab._smart_action_btn.text() == "解析链接"
+
+        tab._smart_input_edit.setText("RG RX-78-2")
+        assert tab._smart_action_btn.text() == "检索官图"
+
+        sample_photo = _write_rect_image(tmp_path / "photo_box.png", 120, 120, (10, 20, 30))
+        tab._add_photo_paths([sample_photo])
+        assert tab._smart_action_btn.text() == "AI 识别并检索"
+        tab._smart_input_edit.setText("https://www.hpoi.net/hobby/95931")
+        assert tab._smart_action_btn.text() == "解析链接"
+        tab._on_clear_real_photos()
+        tab._smart_input_edit.clear()
+        assert tab._smart_action_btn.text() == "识别 / 解析"
+
+        # Single real-photo removal
+        sample_photo2 = _write_rect_image(tmp_path / "photo_box2.png", 120, 120, (40, 50, 60))
+        tab._add_photo_paths([sample_photo, sample_photo2])
+        assert len(tab._real_photos) == 2
+        tab._remove_real_photo_at(0)
+        assert len(tab._real_photos) == 1
+        assert tab._real_photos[0] == sample_photo2
+        tab._on_clear_real_photos()
+
+        # Gallery > 16 images: expand all + move-to-first cover reorder
+        page_big = HobbyPage(
+            hobby_id=200001,
+            node_id=3,
+            title="超多官图测试词条",
+            images=tuple(f"https://rfx.hpoi.net/gk/pic/n/big_{i}.jpg" for i in range(22)),
+        )
+        tab._render_gallery_page(page_big, from_cache=True)
+        assert tab._gallery_list.count() == 16
+        assert tab._show_all_btn.isHidden() is False
+        tab._on_show_all_gallery()
+        assert tab._gallery_list.count() == 22
+        assert tab._show_all_btn.isHidden() is True
+
+        tab._move_gallery_item_to_first(5)
+        assert tab._selected_gallery_urls()[0] == page_big.images[5]
+        assert tab._gallery_list.item(0).text().startswith("✓ 官图 01")
+
+        # SettingsTab -> PublishWorkbenchTab live sync
+        win._settings_tab._count_spin.setValue(6)
+        win._settings_tab.save_settings()
+        assert tab._pick_n_spin.value() == 6
     finally:
         win.close()
         app.processEvents()

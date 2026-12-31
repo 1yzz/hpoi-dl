@@ -30,6 +30,8 @@ class ExportOptions:
     """Length of the shorter canvas side in pixels. None keeps the source pixels."""
     max_kb: int = 3072
     """Upper bound for the file size in KB. 0 means no bound."""
+    auto_trim: bool = False
+    """Trim uniform white/black margins before fitting into a fixed canvas."""
 
 
 @dataclass(frozen=True)
@@ -119,8 +121,50 @@ def _blurred_background(image: np.ndarray, width: int, height: int) -> np.ndarra
     return cv2.resize(small, (width, height), interpolation=cv2.INTER_CUBIC)
 
 
+def _trim_uniform_borders(image: np.ndarray, *, pad_ratio: float = 0.04) -> np.ndarray:
+    """Trim solid near-white or near-black outer margins while keeping a clean breathing pad."""
+    h, w = image.shape[:2]
+    if h < 40 or w < 40:
+        return image
+
+    corners = np.array([image[0, 0], image[0, w - 1], image[h - 1, 0], image[h - 1, w - 1]], dtype=np.int16)
+    is_white_bg = bool(np.all(corners >= 242))
+    is_black_bg = bool(np.all(corners <= 14))
+    if not (is_white_bg or is_black_bg):
+        return image
+
+    if is_white_bg:
+        fg_mask = np.any(image < 242, axis=2)
+    else:
+        fg_mask = np.any(image > 14, axis=2)
+
+    ys = np.where(fg_mask.any(axis=1))[0]
+    xs = np.where(fg_mask.any(axis=0))[0]
+    if ys.size == 0 or xs.size == 0:
+        return image
+
+    top, bottom = int(ys[0]), int(ys[-1]) + 1
+    left, right = int(xs[0]), int(xs[-1]) + 1
+    crop_h, crop_w = bottom - top, right - left
+    # Avoid over-cropping tiny artifacts or images that already fill the frame.
+    if crop_h < h * 0.15 or crop_w < w * 0.15:
+        return image
+    if crop_h >= h * 0.96 and crop_w >= w * 0.96:
+        return image
+
+    pad_y = round(crop_h * pad_ratio)
+    pad_x = round(crop_w * pad_ratio)
+    y0 = max(0, top - pad_y)
+    y1 = min(h, bottom + pad_y)
+    x0 = max(0, left - pad_x)
+    x1 = min(w, right + pad_x)
+    return np.ascontiguousarray(image[y0:y1, x0:x1])
+
+
 def render(image: np.ndarray, options: ExportOptions) -> np.ndarray:
     """Scale the picture into the output canvas and fill what is left."""
+    if options.auto_trim and options.ratio is not None:
+        image = _trim_uniform_borders(image)
     source_h, source_w = image.shape[:2]
     canvas_w, canvas_h = canvas_size(source_w, source_h, options.ratio, options.short_side)
     limit = _MAX_SIDE[options.fmt]

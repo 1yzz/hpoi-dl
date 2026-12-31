@@ -80,12 +80,25 @@ DEFAULT_SELECTORS: dict[str, list[str]] = {
         "[class*='carousel'] input[type='file']",
         "[class*='main-img'] input[type='file']",
         "[class*='goods-img'] input[type='file']",
-        "input[type='file'][accept*='image']",
     ],
     "detail_image_file_input": [
         "[class*='detail'] input[type='file']",
         "[class*='desc'] input[type='file']",
-        "input[type='file'][accept*='image']",
+    ],
+    "sku_spec_name_input": [
+        "input[placeholder*='规格名']",
+        "input[placeholder*='规格名称']",
+        "input[name*='specName']",
+    ],
+    "sku_spec_value_input": [
+        "input[placeholder*='规格值']",
+        "input[placeholder*='请输入规格']",
+        "input[name*='specValue']",
+    ],
+    "shipping_template_select": [
+        "[class*='freight'] [class*='select']",
+        "[class*='shipping'] [class*='select']",
+        "input[placeholder*='运费模板']",
     ],
     "group_price_input": [
         "input[placeholder*='拼单价']",
@@ -618,7 +631,72 @@ async def _fill_by_label_proximity(page, label_text: str, value: str) -> bool:
     return False
 
 
-async def _upload_images_to_selectors(page, selector_list: list[str], image_paths: list[str]) -> int:
+async def _select_dropdown_by_label(page, label_text: str, value: str) -> bool:
+    """Fallback matcher for dropdown/combobox form items next to `label_text`."""
+    if not label_text or not value:
+        return False
+    try:
+        container_xpath = (
+            f"//*[contains(normalize-space(text()), {json.dumps(label_text)})]"
+            "/ancestor::*[self::div or self::tr or self::li]"
+            "[.//select or .//*[@role='combobox'] or .//*[contains(@class,'select')]][1]"
+        )
+        # 1. Native <select>
+        native = page.locator(f"xpath={container_xpath}//select[1]").first
+        if await native.count() > 0 and await native.is_visible(timeout=500):
+            try:
+                await native.select_option(label=value, timeout=800)
+                return True
+            except Exception:  # noqa: BLE001
+                pass
+
+        # 2. Custom dropdown / combobox (AntD / BeastUI style)
+        trigger = page.locator(
+            f"xpath={container_xpath}//*[(@role='combobox') or contains(@class,'select-selector') or contains(@class,'select-selection') or contains(@class,'select')][1]"
+        ).first
+        if await trigger.count() > 0 and await trigger.is_visible(timeout=600):
+            await trigger.click(timeout=700)
+            await page.wait_for_timeout(300)
+            option = page.locator(
+                "[role='option'], [class*='select-item'], [class*='dropdown-item'], [class*='menu-item'], li"
+            ).filter(has_text=value).first
+            if await option.count() > 0 and await option.is_visible(timeout=700):
+                await option.click(timeout=700)
+                return True
+            # Dismiss open dropdown cleanly if no matching option was found.
+            await page.keyboard.press("Escape")
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+async def _set_choice_by_text(page, label_text: str, desired: bool) -> bool:
+    """Toggle a checkbox/switch/radio label if visible on the page."""
+    try:
+        xpath = (
+            f"//*[contains(normalize-space(text()), {json.dumps(label_text)})]"
+            "/ancestor-or-self::*[self::label or self::div or self::span][.//input[@type='checkbox' or @type='radio']][1]"
+            "//input[@type='checkbox' or @type='radio'][1]"
+        )
+        inp = page.locator(f"xpath={xpath}").first
+        if await inp.count() > 0:
+            is_checked = await inp.is_checked()
+            if is_checked != desired:
+                await inp.click(force=True, timeout=700)
+            return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
+async def _upload_images_to_selectors(
+    page,
+    selector_list: list[str],
+    image_paths: list[str],
+    *,
+    fallback_selector: str = "input[type='file'][accept*='image']",
+    fallback_index: int = 0,
+) -> int:
     valid = [str(Path(p).resolve()) for p in image_paths if p and Path(p).is_file()]
     if not valid:
         return 0
@@ -631,6 +709,15 @@ async def _upload_images_to_selectors(page, selector_list: list[str], image_path
                 return len(valid)
         except Exception:  # noqa: BLE001
             continue
+    if fallback_selector:
+        try:
+            all_inputs = page.locator(fallback_selector)
+            if await all_inputs.count() > fallback_index:
+                await all_inputs.nth(fallback_index).set_input_files(valid)
+                await page.wait_for_timeout(1200)
+                return len(valid)
+        except Exception:  # noqa: BLE001
+            pass
     return 0
 
 
@@ -740,7 +827,10 @@ async def publish_goods(
 
             # 3. Main / carousel images (1:1 JPG)
             uploaded_main = await _upload_images_to_selectors(
-                page, selectors["main_image_file_input"], draft.main_images
+                page,
+                selectors["main_image_file_input"],
+                draft.main_images,
+                fallback_index=0,
             )
             report.uploaded_main_count = uploaded_main
             if uploaded_main > 0:
@@ -749,10 +839,12 @@ async def publish_goods(
             else:
                 report.skipped_fields.append(f"商品主图（共 {len(draft.main_images)} 张本地图片待上传）")
 
-            # 4. Product attributes from template
+            # 4. Product attributes from template (text input + dropdown fallback)
             attr_filled = 0
             for attr_key, attr_val in draft.attributes.items():
-                if await _fill_by_label_proximity(page, attr_key, attr_val):
+                if await _fill_by_label_proximity(page, attr_key, attr_val) or await _select_dropdown_by_label(
+                    page, attr_key, attr_val
+                ):
                     attr_filled += 1
             if attr_filled:
                 report.filled_fields.append(f"商品属性({attr_filled}/{len(draft.attributes)}项)")
@@ -760,7 +852,18 @@ async def publish_goods(
             elif draft.attributes:
                 report.skipped_fields.append("商品属性（下拉/自定义属性请核对）")
 
-            # 5. Pricing & stock
+            # 5. SKU spec, pricing & stock
+            if draft.sku_spec_name:
+                if await _fill_first(page, selectors["sku_spec_name_input"], draft.sku_spec_name) or await _fill_by_label_proximity(
+                    page, "规格名", draft.sku_spec_name
+                ):
+                    report.filled_fields.append("SKU规格名")
+            if draft.sku_spec_value:
+                if await _fill_first(page, selectors["sku_spec_value_input"], draft.sku_spec_value) or await _fill_by_label_proximity(
+                    page, "规格值", draft.sku_spec_value
+                ):
+                    report.filled_fields.append("SKU规格值")
+
             if await _fill_first(page, selectors["group_price_input"], draft.group_price) or await _fill_by_label_proximity(
                 page, "拼单价", draft.group_price
             ):
@@ -788,9 +891,42 @@ async def publish_goods(
             else:
                 report.skipped_fields.append(f"库存（{draft.stock}）")
 
-            # 6. Detail images & description
+            # 6. Shipping, goods type & service promises
+            if draft.shipping_template:
+                if await _select_dropdown_by_label(page, "运费模板", draft.shipping_template) or await _fill_first(
+                    page, selectors["shipping_template_select"], draft.shipping_template
+                ):
+                    report.filled_fields.append("运费模板")
+                else:
+                    report.skipped_fields.append(f"运费模板（{draft.shipping_template}）")
+
+            if draft.ship_within_hours:
+                hours_label = f"{draft.ship_within_hours}小时"
+                if await _select_dropdown_by_label(page, "承诺发货时间", hours_label) or await _set_choice_by_text(
+                    page, hours_label, True
+                ):
+                    report.filled_fields.append(f"发货时效({hours_label})")
+
+            if draft.goods_type:
+                if await _set_choice_by_text(page, draft.goods_type, True):
+                    report.filled_fields.append(f"商品类型({draft.goods_type})")
+
+            service_hits = 0
+            if await _set_choice_by_text(page, "7天无理由", draft.seven_day_return):
+                service_hits += 1
+            if await _set_choice_by_text(page, "假一赔十", draft.fake_one_pay_ten):
+                service_hits += 1
+            if await _set_choice_by_text(page, "二手", draft.second_hand):
+                service_hits += 1
+            if service_hits:
+                report.filled_fields.append(f"服务承诺({service_hits}项)")
+
+            # 7. Detail images & description (use distinct fallback index so main images are never overwritten)
             uploaded_detail = await _upload_images_to_selectors(
-                page, selectors["detail_image_file_input"], draft.detail_images
+                page,
+                selectors["detail_image_file_input"],
+                draft.detail_images,
+                fallback_index=1,
             )
             report.uploaded_detail_count = uploaded_detail
             if uploaded_detail > 0:
